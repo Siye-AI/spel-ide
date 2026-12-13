@@ -11,7 +11,8 @@ export const TYPES = {
 };
 const BOLT_SPEED = 30;
 const rnd = (a) => (Math.random() - 0.5) * 2 * a, gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) * 1.15;
-const turn = (a, b, m) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return a + Math.max(-m, Math.min(m, d)); };
+const angle = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; }, clamp = THREE.MathUtils.clamp;
+const FLEX = { swat: 1, soldier: 0.9, robot: 0.35 };       // hur mjukt kroppen följer med
 const A = new THREE.Vector3(), B = new THREE.Vector3(), D = new THREE.Vector3();
 
 function label(text) {
@@ -60,6 +61,7 @@ export class Enemies {
     const e = {
       type, T, M, root, hips, torso, head, aim, legs, meshes, shadow, hp: T.hp, armor: T.armor, pos: new THREE.Vector3(x, 0, z), vel: new THREE.Vector3(), yaw: 0, pitch: 0,
       phase: Math.random() * 6, crouch: 0, wantCrouch: false, see: false, seen: 0, look: Math.random() * 0.2, rest: 0.5 + Math.random(), burst: 0, gap: 0, strafe: Math.random() < 0.5 ? -1 : 1, plan: 0, hurt: 0, dead: 0, speedFactor: 0.9 + Math.random() * 0.25,
+      seed: Math.random() * 100, time: 0, spin: 0, fwd: 0, side: 0, lx: 0, lz: 0, vx: 0, vz: 0, low: 1, hipY: M.leg * 2, dodge: 0, goal: null, goalTime: 0,
     };
     e.pos.y = this.world.floor({ x, y: 20, z }); e.pos.y = Math.min(e.pos.y, 20);
     this.scene.add(root, shadow); this.list.push(e); this.pose(e, 0);
@@ -84,11 +86,30 @@ export class Enemies {
   damage(e, amount, dir, { vest = false, pierce = false } = {}) {
     const stop = vest && !pierce ? Math.min(e.armor, amount * 0.7) : 0, armor = stop > 0;
     e.armor -= stop; e.hp -= amount - stop; e.hurt = 1; e.seen = Math.max(e.seen, e.T.react * 0.5); e.alert = true;
-    if (e.type === 'soldier' && Math.random() < 0.5) e.wantCrouch = true;
+    const f = Math.sin(e.yaw) * dir.x + Math.cos(e.yaw) * dir.z, q = Math.cos(e.yaw) * dir.x - Math.sin(e.yaw) * dir.z, hit = Math.min(4.5, 1.5 + amount * 0.05) * FLEX[e.type];
+    e.vx += f * hit; e.vz -= q * hit;                  // kroppen rycker till åt det håll kulan går
+    if (e.type !== 'robot' && e.hp > 0) {              // kasta sig åt sidan, eller spring i skydd om det är illa
+      if (e.hp < e.T.hp * 0.5 && !e.goal && Math.random() < 0.5) e.flee = true;
+      else if (e.dodge < -0.9 && Math.random() < 0.6) { e.dodge = 0.42; e.strafe = Math.random() < 0.5 ? -1 : 1; e.wantCrouch = false; }
+      else if (e.type === 'soldier' && Math.random() < 0.4) e.wantCrouch = true;
+    }
     if (e.hp > 0) return { dead: false, armor };
     e.burst = 0; e.dead = 0.001; e.fall = Math.sin(e.yaw) * dir.x + Math.cos(e.yaw) * dir.z > 0 ? 1 : -1; e.lean = rnd(0.5);
     if (e.type === 'robot') this.explode(e, dir);
     return { dead: true, armor };
+  }
+
+  // Närmaste plats där spelaren inte ser fienden, och som går att springa rakt till.
+  findCover(e, eye) {
+    let best = null, near = 9; const from = e.pos.clone(), to = new THREE.Vector3(); from.y += 0.7;
+    for (let i = 0; i < 12; i++) {
+      const a = Math.random() * 6.283, l = 2 + Math.random() * 6; if (l >= near) continue;
+      to.set(e.pos.x + Math.cos(a) * l, from.y, e.pos.z + Math.sin(a) * l);
+      const c = this.nav.cell(to.x, to.z); if (this.nav.blocked[c] || this.nav.dist[c] > 1e6 || !this.world.clear(from, to)) continue;
+      to.y += 0.35; if (this.world.clear(to, eye)) continue;
+      near = l; best = { x: to.x, z: to.z };
+    }
+    return best;
   }
 
   explode(e, dir) {
@@ -131,61 +152,98 @@ export class Enemies {
       const { T } = e, dx = eye.x - e.pos.x, dz = eye.z - e.pos.z, dist = Math.hypot(dx, dz);
       if ((e.look -= dt) <= 0) { e.look = 0.18 + Math.random() * 0.08; A.copy(e.pos); A.y += e.wantCrouch ? 1.1 : 1.55; e.see = dist < 65 && this.world.clear(A, eye) && (dist < 2.5 || !this.fx.hidden(A, eye)); }
       e.seen = e.see ? e.seen + dt : Math.max(0, e.seen - dt * 0.5);
-      e.hurt = Math.max(0, e.hurt - dt * 4);
+      e.hurt = Math.max(0, e.hurt - dt * 4); e.dodge -= dt; e.time += dt;
+      if (e.flee) { e.flee = false; e.goal = this.findCover(e, eye); if (e.goal) { e.goalTime = 2 + Math.random() * 1.4; e.burst = 0; } }
+      if (e.goal && (e.goalTime -= dt) <= 0) { e.goal = null; e.wantCrouch = false; }
 
       // Var ska fienden gå?
-      const move = D.set(0, 0, 0), ready = e.see && dist < T.range;
-      if ((e.plan -= dt) <= 0) { e.plan = 1 + Math.random() * 1.8; e.strafe = Math.random() < 0.3 ? 0 : Math.random() < 0.5 ? -1 : 1; e.wantCrouch = e.type === 'soldier' && ready && Math.random() < 0.5; }
-      if (!ready) { this.nav.direction(e.pos.x, e.pos.z, move); e.wantCrouch = false; }
+      const move = D.set(0, 0, 0), ready = e.see && dist < T.range && !e.goal; let pace = ready ? 0.8 : dist > 24 ? 1.2 : 1;
+      if ((e.plan -= dt) <= 0) { e.plan = 0.6 + Math.random() * 1.5; e.drift = rnd(0.35); e.strafe = Math.random() < 0.18 ? 0 : Math.random() < 0.5 ? -1 : 1; e.wantCrouch = e.type === 'soldier' && ready && Math.random() < 0.4; }
+      if (e.goal) {                                    // i skydd: spring dit, huka och vänta
+        const gx = e.goal.x - e.pos.x, gz = e.goal.z - e.pos.z, l = Math.hypot(gx, gz);
+        if (l > 0.5) { move.set(gx / l, 0, gz / l); e.wantCrouch = false; pace = 1.2; } else e.wantCrouch = true;
+      } else if (e.dodge > 0 && e.see) { move.set(-dz / (dist || 1) * e.strafe, 0, dx / (dist || 1) * e.strafe); pace = 1.45; }
+      else if (!ready) { this.nav.direction(e.pos.x, e.pos.z, move); e.wantCrouch = false; }
       else {
-        const nx = dx / (dist || 1), nz = dz / (dist || 1), f = e.type === 'robot' ? (dist > T.near ? 0.8 : 0) : dist < T.near ? -0.8 : dist > T.range * 0.75 ? 0.6 : 0;
-        const side = e.wantCrouch || e.type === 'robot' ? 0 : e.strafe * 0.7; move.set(nx * f - nz * side, 0, nz * f + nx * side);
+        const nx = dx / (dist || 1), nz = dz / (dist || 1), f = e.type === 'robot' ? (dist > T.near ? 0.8 : 0) : dist < T.near ? -0.8 : dist > T.range * 0.75 ? 0.6 : e.drift ?? 0;
+        const side = e.wantCrouch || e.type === 'robot' ? 0 : e.strafe * 0.85; move.set(nx * f - nz * side, 0, nz * f + nx * side);
         if (e.wantCrouch && dist > 8) move.set(0, 0, 0);
       }
       for (const o of this.list) if (o !== e && o.hp > 0) { const ax = e.pos.x - o.pos.x, az = e.pos.z - o.pos.z, q = ax * ax + az * az; if (q < 1.7 && q > 1e-4) { const k = (1.7 - q) * 0.7 / Math.sqrt(q); move.x += ax * k; move.z += az * k; } }
       const l = Math.hypot(move.x, move.z); if (l > 1) move.multiplyScalar(1 / l);
-      const sp = T.speed * e.speedFactor * (ready ? 0.62 : 1) * (1 - e.hurt * 0.4), k = 1 - Math.exp(-dt * 8);
+      const sp = T.speed * e.speedFactor * pace * (1 + Math.sin(e.time * 1.7 + e.seed) * 0.1) * (1 - e.hurt * 0.3) * (1 - e.crouch * 0.6), k = 1 - Math.exp(-dt * (e.type === 'robot' ? 5 : e.dodge > 0 ? 14 : 7));
       e.vel.x += (move.x * sp - e.vel.x) * k; e.vel.z += (move.z * sp - e.vel.z) * k;
       const ox = e.pos.x, oz = e.pos.z; e.pos.x += e.vel.x * dt; e.pos.z += e.vel.z * dt; this.world.collide(e.pos, 0.32, 1.8);
       const gd = this.world.floor(e.pos); e.pos.y += (gd - e.pos.y) * Math.min(1, dt * 14);
       const moved = Math.hypot(e.pos.x - ox, e.pos.z - oz);
 
       const face = e.see || dist < 5 ? Math.atan2(dx, dz) : moved > 0.2 * dt ? Math.atan2(e.vel.x, e.vel.z) : e.yaw;
-      e.yaw = turn(e.yaw, face, dt * (e.type === 'robot' ? 3 : 7));
+      const off = angle(e.yaw, face), most = e.type === 'robot' ? 3 : 8;               // mjuk start och mjukt stopp i svängen
+      e.spin = clamp(e.spin + (off * 80 - e.spin * 16) * dt, -most, most); e.yaw += e.spin * dt; e.off = off;
       const aimAt = e.see ? Math.atan2(chest.y - (e.pos.y + e.M.shoulder + e.hipY), dist) : 0; e.pitch += (aimAt - e.pitch) * Math.min(1, dt * 9);
       const facing = Math.cos(e.yaw - Math.atan2(dx, dz)) > 0.96;
 
       // Skjut i salvor, men låt aldrig för många skjuta samtidigt.
       e.rest -= dt;
-      if (e.burst <= 0 && ready && facing && e.seen > T.react && e.rest <= 0 && shooters < this.maxShooters) { e.burst = T.burst; e.gap = 0; shooters++; }
+      if (e.burst <= 0 && ready && e.dodge <= 0 && facing && e.seen > T.react && e.rest <= 0 && shooters < this.maxShooters) { e.burst = T.burst; e.gap = 0; shooters++; }
       if (e.burst > 0 && (e.gap -= dt) <= 0) {
         if (!ready) e.burst = 0; else { this.shoot(e, player, target, hit); e.burst--; e.gap = T.gap; e.recoil = 1; }
-        if (e.burst <= 0) e.rest = T.rest * (0.75 + Math.random() * 0.6);
+        if (e.burst <= 0) { e.rest = T.rest * (0.75 + Math.random() * 0.6); if (e.type !== 'robot') { if (Math.random() < 0.35) e.flee = true; else if (Math.random() < 0.3) { e.dodge = 0.35; e.strafe = Math.random() < 0.5 ? -1 : 1; } } }
       }
-      e.phase += moved * (e.type === 'robot' ? 3.2 : 3.6); e.walk = Math.min(1, moved / dt / 2.5 || 0);
+      const real = Math.min(1, moved / dt / (Math.hypot(e.vel.x, e.vel.z) || 1)) || 0;                       // gå inte på stället mot en vägg
+      e.phase += moved * (e.type === 'robot' ? 3.2 : 4.4 - Math.min(1, moved / dt / 4.5 || 0) * 1.5); e.real = real;
       this.pose(e, dt);
     }
     this.list = this.list.filter((e) => { if (e.gone) this.scene.remove(e.root, e.shadow); return !e.gone; });
     this.updateBolts(dt, player, hit); this.updateDebris(dt);
   }
 
+  // Hela kroppen följer med: benen går åt det håll man rör sig, överkroppen lutar in i farten och fjädrar,
+  // huvudet hålls stilla och vapnet pekar mot målet.
   pose(e, dt) {
-    const { M } = e, f = 1 - Math.exp(-dt * 9); e.crouch += ((e.wantCrouch ? 1 : 0) - e.crouch) * f; e.gait = (e.gait ?? 0) + ((e.walk ?? 0) - (e.gait ?? 0)) * f; e.recoil = Math.max(0, (e.recoil ?? 0) - dt * 9);
-    const c = e.crouch, w = e.gait * (1 - c); let h = 0;
+    const { M } = e, f = (k) => 1 - Math.exp(-dt * k), q = FLEX[e.type], s = Math.sin(e.yaw), co = Math.cos(e.yaw), t = e.time, calm = e.see ? 0 : 1;
+    const vx = e.vel.x * (e.real ?? 0), vz = e.vel.z * (e.real ?? 0), oldF = e.fwd, oldS = e.side;
+    e.fwd += (vx * s + vz * co - e.fwd) * f(11); e.side += (vx * co - vz * s - e.side) * f(11);
+    e.crouch += ((e.wantCrouch ? 1 : 0) - e.crouch) * f(8); e.recoil = Math.max(0, (e.recoil ?? 0) - dt * 9); e.low += (calm - e.low) * f(6);
+    const c = e.crouch, v = Math.hypot(e.fwd, e.side), run = Math.min(1, v / 4.6), go = Math.min(1, v / 0.9), df = v > 0.05 ? e.fwd / v : 0, ds = v > 0.05 ? e.side / v : 0, amp = (0.3 + 0.42 * run) * go * (1 - c * 0.55);
+
+    // Fjädrar för lutningen: fart, acceleration och träffar
+    const ax = dt ? (e.fwd - oldF) / dt : 0, az = dt ? (e.side - oldS) / dt : 0;
+    const tx = 0.05 + c * 0.2 + (e.fwd * 0.042 + clamp(ax, -14, 14) * 0.012) * q, tz = -(e.side * 0.038 + clamp(az, -14, 14) * 0.011 - e.spin * run * 0.025) * q;
+    e.vx += ((tx - e.lx) * 110 - e.vx * 13) * dt; e.vz += ((tz - e.lz) * 110 - e.vz * 13) * dt;
+    e.lx = clamp(e.lx + e.vx * dt, -0.7, 0.8); e.lz = clamp(e.lz + e.vz * dt, -0.6, 0.6);
+
+    let h = 0; const still = 1 - go;
     e.legs.forEach((g, i) => {
-      const p = e.phase + i * Math.PI, sw = Math.sin(p) * 0.62 * w, bend = (0.12 + Math.max(0, Math.cos(p)) * 0.95 * w) * (1 - c) + c * (i ? 2.25 : 1.75), a = -sw - 0.08 - c * (i ? 0.35 : 1.45);
-      g.t.rotation.x = a; g.s.rotation.x = bend; h = Math.max(h, M.leg * (Math.cos(a) + Math.cos(a + bend)));
+      const p = e.phase + i * Math.PI, sw = Math.sin(p) * amp, lift = Math.max(0, Math.cos(p - 0.25)) * (0.45 + 0.95 * run) * go * (1 - c * 0.6);
+      const a = -sw * df - 0.1 - lift * 0.22 * Math.max(0, df) - c * (i ? 0.35 : 1.45), bend = (0.14 + 0.1 * run) * (1 - c) + lift + c * (i ? 2.25 : 1.75), z = sw * ds * 0.6 + (i ? 0.05 : -0.05) * (1 + still * 0.6);
+      g.t.rotation.set(a, 0, z); g.s.rotation.x = bend; h = Math.max(h, M.leg * (Math.cos(a) + Math.cos(a + bend)) * Math.cos(z));
     });
-    e.hipY = h + 0.03; e.hips.position.y = e.hipY; e.torso.rotation.x = 0.06 + c * 0.1 + e.hurt * -0.12; e.torso.rotation.y = Math.sin(e.phase) * 0.06 * w;
-    e.aim.rotation.x = -e.pitch - e.torso.rotation.x + (e.see ? 0 : 0.35) - e.recoil * 0.05; e.aim.position.z = -e.recoil * 0.03; e.head.rotation.x = -e.pitch * 0.7 - e.torso.rotation.x;
+    const step = Math.sin(e.phase), breath = Math.sin(t * 2.1 + e.seed), shift = Math.sin(t * 0.8 + e.seed) * still * q;
+    e.hipY += (h + 0.03 + Math.abs(step) * 0.035 * run - e.hipY) * (dt ? f(22) : 1);
+    e.hips.position.set(shift * 0.035 + step * 0.02 * go * q, e.hipY, 0); e.hips.rotation.set(e.lx * 0.25, step * 0.16 * run * df * q, e.lz * 0.3 + step * 0.035 * go * q);
+    e.torso.rotation.set(e.lx * 0.75 + breath * 0.012 * q, -step * 0.2 * run * df * q + shift * 0.05, e.lz * 0.7 - step * 0.03 * go * q);
+
+    const bodyX = e.lx + breath * 0.012 * q, twist = e.hips.rotation.y + e.torso.rotation.y, roll = e.hips.rotation.z + e.torso.rotation.z;
+    const scan = Math.sin(t * 1.1 + e.seed) * 0.45 * e.low * q, glance = clamp((e.off ?? 0) * 0.6, -0.7, 0.7);
+    e.gaze = (e.gaze ?? 0) + (scan + glance - (e.gaze ?? 0)) * f(9);
+    e.head.rotation.set(-e.pitch * 0.7 - bodyX * 0.85, e.gaze - twist * 0.8, -roll * 0.75);
+    e.aim.rotation.set(-e.pitch - bodyX * 0.95 + e.low * (0.38 + run * 0.2) - e.recoil * 0.09 + Math.cos(e.phase * 2) * 0.03 * run * q + breath * 0.01, -twist * (1 - e.low * 0.6) + e.low * 0.25 * q, -roll * 0.6 + step * 0.05 * run * q);
+    e.aim.position.set(0, M.shoulder + Math.cos(e.phase * 2) * 0.012 * run, -e.recoil * 0.045);
     e.root.position.copy(e.pos); e.root.rotation.y = e.yaw; e.shadow.position.set(e.pos.x, e.pos.y + 0.03, e.pos.z);
   }
 
+  // Knäna viker sig först, sedan faller kroppen åt det håll den var på väg.
   die(e, dt) {
-    e.dead += dt; const t = Math.min(1, e.dead / 0.6), k = t * t;
-    e.root.rotation.x = e.fall * k * 1.5; e.root.rotation.z = e.lean * k; e.root.position.y = e.pos.y + 0.14 * k - Math.max(0, e.dead - 6) * 0.25;
-    e.legs.forEach((g, i) => { g.t.rotation.x = -0.15 - k * (i ? 0.5 : 0.1); g.s.rotation.x = 0.2 + k * (i ? 0.9 : 0.25); }); e.aim.rotation.x = 0.3 + k * 0.5; e.head.rotation.x = e.fall * -0.25 * k;
-    e.shadow.visible = t < 1; if (e.dead > 8) e.gone = true;
+    e.dead += dt; const t = Math.min(1, e.dead / 0.75), k = t * t * (3 - 2 * t) * t, drop = Math.sin(Math.min(1, t * 1.15) * Math.PI), f = 1 - Math.exp(-dt * 9);
+    if (t < 1) { e.pos.x += e.vel.x * dt * (1 - t); e.pos.z += e.vel.z * dt * (1 - t); this.world.collide(e.pos, 0.32, 1.2); }
+    const mix = (o, x, y, z) => { o.x += (x - o.x) * f; o.y += (y - o.y) * f; o.z += (z - o.z) * f; };
+    e.root.rotation.x = e.fall * k * 1.5; e.root.rotation.z = e.lean * k; e.root.position.set(e.pos.x, e.pos.y + 0.14 * k - Math.max(0, e.dead - 6) * 0.25, e.pos.z);
+    mix(e.hips.rotation, 0, e.lean * 0.4, 0); mix(e.torso.rotation, e.fall * -0.12 + drop * 0.35, e.lean * 0.5, e.lean * 0.3);
+    let h = 0; e.legs.forEach((g, i) => { mix(g.t.rotation, -0.12 - drop * 0.75 - k * (i ? 0.45 : 0.05), 0, i ? 0.16 : -0.12); g.s.rotation.x += (0.15 + drop * 1.35 + k * (i ? 0.8 : 0.2) - g.s.rotation.x) * f; h = Math.max(h, e.M.leg * (Math.cos(g.t.rotation.x) + Math.cos(g.t.rotation.x + g.s.rotation.x))); });
+    e.hips.position.y = h + 0.03;          // fötterna stannar på marken medan knäna viker sig
+    mix(e.aim.rotation, 0.35 + k * 0.6, e.lean * 0.6, e.lean * 0.5); mix(e.head.rotation, e.fall * -0.3 * k + drop * 0.4, e.lean, e.lean * 0.4);
+    e.shadow.position.set(e.pos.x, e.pos.y + 0.03, e.pos.z); e.shadow.visible = t < 1; if (e.dead > 8) e.gone = true;
   }
 
   updateBolts(dt, player, hit) {

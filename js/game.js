@@ -28,6 +28,7 @@ export class Game {
     this.explosives = new Explosives(scene, this.world, this.fx, sound, (p, def) => this.boom(p, def));
     this.mouse = { fire: false, click: false, aim: false, dx: 0, dy: 0 };
     this.loadout = { ...LOADOUT }; this.nade = GRENADES[0];
+    player.onSlide = () => sound.play('slide');
     this.started = false; this.over = false; this.difficulty = 'normal'; this.d = new THREE.Vector3(); this.map = this.drawMap();
     this.crates = CRATES.map(([x, z]) => this.crate(x, z));
     this.pickups = new Pickups(scene, this.nav, this.world);
@@ -84,7 +85,7 @@ export class Game {
   }
 
   fire() {
-    const { camera, weapon: w, player } = this, { def } = w, speed = Math.hypot(player.vel.x, player.vel.z), s = w.spread(speed);
+    const { camera, weapon: w, player } = this, { def } = w, speed = player.pace, s = w.spread(speed);
     camera.updateMatrixWorld();
     const o = camera.position.clone(), hits = new Map(), k = 1 - w.ads * 0.45;
     const aim = () => { const a = Math.random() * 6.283, r = Math.sqrt(Math.random()) * s; return new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, -1).normalize().transformDirection(camera.matrixWorld); };
@@ -201,7 +202,7 @@ export class Game {
     const { player, weapon: w, mouse: m } = this; this.time += dt;
     player.slow = w.ads > 0.4 ? 0.55 : 1; player.load = w.def.move * this.pickups.factor('speed'); this.throwWait -= dt; player.noSprint = m.aim || m.fire || w.reload > 0;
     player.update(dt);
-    const speed = Math.hypot(player.vel.x, player.vel.z);
+    const speed = player.pace;
     if (player.grounded && player.bob - this.stepAt > Math.PI * 1.15) { this.stepAt = player.bob; this.sound.play('step'); }
 
     const lit = this.world.solidDistance(this.camera.position, this.sun, 60, player.pos.y + 14) >= 60;
@@ -230,8 +231,8 @@ export class Game {
     }
     this.sinceHurt += dt; if (this.sinceHurt > 4) this.health = Math.min(100, this.health + 14 * dt);
     this.shake = Math.max(0, this.shake - dt * 3);
-    this.camera.rotation.z = Math.sin(this.time * 47) * 0.012 * this.shake;
-    this.camera.fov = FOV + (w.def.aimFov - FOV) * w.ads + (player.sprinting ? 3 : 0); this.camera.updateProjectionMatrix();
+    this.camera.rotation.z = player.tilt + Math.sin(this.time * 47) * 0.012 * this.shake;
+    this.camera.fov = FOV + (w.def.aimFov - FOV) * w.ads + player.rush * (1 - w.ads); this.camera.updateProjectionMatrix();
     this.hud(dt, speed);
   }
 

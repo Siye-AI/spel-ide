@@ -70,6 +70,7 @@ export class Sound {
     else if (name === 'whiz') { const { g } = on(0.6); this.burst(g, 0.12, 3200, 5, 0.5, 'bandpass'); }
     else if (name === 'boom') { const { g } = on(2.2); this.burst(g, 0.9, 420, 0.5, 1); this.tone(g, 0.6, 110, 28, 1); }
     else if (name === 'smoke') { const { g } = on(1); this.burst(g, 1.6, 3000, 0.6, 0.5, 'bandpass'); }
+    else if (name === 'slide') { const { g } = on(0.5); this.burst(g, 0.75, 900, 0.8, 0.8, 'bandpass'); this.burst(g, 0.5, 2600, 1, 0.25, 'bandpass'); }
     else if (name === 'click') { const { g } = on(0.5); this.burst(g, 0.03, 3000, 3, 0.8, 'bandpass'); }
     else if (name === 'magOut') { const { g } = on(0.5); this.burst(g, 0.05, 1700, 3, 1, 'bandpass'); this.burst(g, 0.06, 800, 2, 0.6, 'bandpass', 0.07); }
     else if (name === 'magIn') { const { g } = on(0.6); this.burst(g, 0.05, 1200, 3, 1, 'bandpass'); this.burst(g, 0.04, 2600, 3, 0.9, 'bandpass', 0.22); this.burst(g, 0.05, 1900, 3, 1, 'bandpass', 0.31); }
