@@ -1,0 +1,272 @@
+// Själva spelet: vågor av fiender, skott, hälsa, ammunition, poäng och allt som syns på skärmen.
+import * as THREE from 'three';
+import { BOUNDS, ID, SITE, heightAt, placeAt } from './site.js';
+import { World, Nav } from './world.js';
+import { Effects } from './effects.js';
+import { Enemies } from './enemies.js';
+import { Weapon } from './weapon.js';
+import { ARSENAL, GRENADES, LOADOUT } from './arsenal.js';
+import { Explosives } from './explosives.js';
+import { Part } from './parts.js';
+import { Pickups } from './pickups.js';
+
+const $ = (id) => document.getElementById(id);
+const DAMAGE = { head: 2.6, torso: 1, aim: 0.8, thigh: 0.7, shin: 0.6 };
+// hurt = hur mycket skada du tar, shooters = fler eller färre som skjuter samtidigt, points = poängfaktor
+const DIFFICULTY = { easy: { hurt: 0.55, shooters: -1, points: 0.5 }, normal: { hurt: 1, shooters: 0, points: 1 }, hard: { hurt: 1.45, shooters: 1, points: 1.5 } };
+const { crates: CRATES, vests: VESTS, spawn: SPAWN } = SITE, BEST = ID === 'stockholm' ? 'gamlastan.best' : `gamlastan.best.${ID}`;   // ett rekord per stad
+const FOV = 72, ARMOR = 100;
+
+export class Game {
+  constructor({ scene, camera, player, solids, meshes, sun, sound }) {
+    Object.assign(this, { scene, camera, player, sun, sound });
+    this.world = player.world = new World(solids, meshes);
+    this.nav = new Nav(solids);
+    this.fx = new Effects(scene);
+    this.enemies = new Enemies(scene, this.world, this.nav, this.fx, sound);
+    this.weapon = new Weapon(scene.environment, sun);
+    this.explosives = new Explosives(scene, this.world, this.fx, sound, (p, def) => this.boom(p, def));
+    this.mouse = { fire: false, click: false, aim: false, dx: 0, dy: 0 };
+    this.loadout = { ...LOADOUT }; this.nade = GRENADES[0];
+    this.started = false; this.over = false; this.difficulty = 'normal'; this.d = new THREE.Vector3(); this.map = this.drawMap();
+    this.crates = CRATES.map(([x, z]) => this.crate(x, z));
+    this.pickups = new Pickups(scene, this.nav, this.world);
+    this.vests = [...VESTS, ...this.pickups.vests].map(([x, z]) => this.vest(x, z));
+    try { this.best = +localStorage.getItem(BEST) || 0; } catch { this.best = 0; }
+  }
+
+  crate(x, z) {                                        // grön ammunitionslåda
+    const g = new Part().box(0.8, 0.36, 0.45, 0, 0.18, 0, 0x4d6b36).box(0.84, 0.06, 0.49, 0, 0.36, 0, 0x3c552a).box(0.84, 0.05, 0.49, 0, 0.04, 0, 0x3c552a).box(0.12, 0.1, 0.03, 0, 0.29, 0.24, 0xd9c25a);
+    for (const s of [-0.16, 0, 0.16]) g.limb([s, 0.18, 0.23], [s, 0.27, 0.23], 0.025, 0.012, 0xe0b040, false, 8);
+    const m = new THREE.Mesh(g.build(), new THREE.MeshLambertMaterial({ vertexColors: true })); m.position.set(x, heightAt(x, z), z); m.rotation.y = x; this.scene.add(m);
+    return { x, z, m, wait: 0 };
+  }
+
+  vest(x, z) {                                         // skyddsväst att plocka upp, står lutad på en liten pall
+    const V = 0x24466e, g = new Part().box(0.6, 0.3, 0.45, 0, 0.15, 0, 0x8d6a42).box(0.46, 0.46, 0.13, 0, 0.55, 0.06, V).box(0.46, 0.46, 0.1, 0, 0.55, -0.08, V);
+    for (const s of [-1, 1]) g.box(0.1, 0.2, 0.24, s * 0.15, 0.86, 0, V).box(0.02, 0.3, 0.2, s * 0.235, 0.5, 0, 0x16202c);
+    for (const y of [0.42, 0.52]) g.box(0.4, 0.04, 0.02, 0, y, 0.13, 0x16202c);
+    g.box(0.34, 0.07, 0.02, 0, 0.68, 0.13, 0xdfe7ee);
+    const m = new THREE.Mesh(g.build(), new THREE.MeshLambertMaterial({ vertexColors: true })); m.position.set(x, heightAt(x, z), z); m.rotation.y = x + 1; this.scene.add(m);
+    return { x, z, m, wait: 0 };
+  }
+
+  reset() {
+    this.enemies.clear(); this.explosives.clear(); this.fx.clearSmoke(); this.pickups.reset(); this.weapon.reset(this.loadout); this.player.place(...SPAWN);
+    this.nade = GRENADES.find((d) => d.id === this.loadout.grenade); this.slotShown = null;
+    $('slots').innerHTML = this.weapon.slots.map((k, i) => `<li><b>${i + 1}</b> ${ARSENAL[k].name}</li>`).join('') + `<li><b>G</b> ${this.nade.name}</li>`;
+    this.diff = DIFFICULTY[this.difficulty];
+    Object.assign(this, { started: true, record: false, over: false, health: 100, armor: ARMOR, grenades: this.nade.max, throwWait: 0, sinceHurt: 99, slotTime: 5, score: 0, kills: 0, wave: 0, queue: [], pause: 2.5, navTimer: 0, spawnTimer: 0, time: 0, shake: 0, place: '', stepAt: 0 });
+    this.mouse.fire = this.mouse.aim = this.mouse.click = false;
+    for (const c of [...this.crates, ...this.vests]) { c.wait = 0; c.m.visible = true; }
+    for (const id of ['hurt', 'marker', 'toast', 'arrow', 'scope']) $(id).style.opacity = 0;
+    this.hud();
+  }
+
+  leave() {                                            // tillbaka till startmenyn
+    this.enemies.clear(); this.explosives.clear(); this.started = false; this.over = false;
+  }
+
+  nextWave() {
+    const w = ++this.wave, q = [], add = (t, n) => { for (let i = 0; i < n; i++) q.push(t); };
+    if (w === 1) add('swat', 4); else if (w === 2) add('soldier', 5); else if (w === 3) { add('robot', 2); add('swat', 3); }
+    else { const n = Math.min(26, 4 + w * 2), r = Math.min(7, w >> 1); add('robot', r); add('soldier', (n - r) >> 1); add('swat', (n - r + 1) >> 1); }
+    for (let i = q.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [q[i], q[j]] = [q[j], q[i]]; }
+    this.queue = q; this.sound.play('wave');
+    this.enemies.maxShooters = Math.max(1, this.diff.shooters + Math.min(5, 2 + (w >> 1) * 0.5 | 0));             // fler vågar skjuta samtidigt ju längre man kommer
+    this.toast(`Wave ${w}`, ['SWAT team moving in', 'Soldiers incoming', 'Robots incoming. Aim for the head.'][w - 1] ?? `${q.length} enemies incoming`, 3.2);
+  }
+
+  spawnEnemy() {
+    const eye = this.camera.position, v = new THREE.Vector3(), hidden = (x, z) => !this.world.clear(v.set(x, heightAt(x, z) + 1.6, z), eye);
+    const s = this.nav.spot(32, 75, hidden) ?? this.nav.spot(25, 120, () => true);
+    if (s) this.enemies.spawn(this.queue.pop(), ...s);
+  }
+
+  fire() {
+    const { camera, weapon: w, player } = this, { def } = w, speed = Math.hypot(player.vel.x, player.vel.z), s = w.spread(speed);
+    camera.updateMatrixWorld();
+    const o = camera.position.clone(), hits = new Map(), k = 1 - w.ads * 0.45;
+    const aim = () => { const a = Math.random() * 6.283, r = Math.sqrt(Math.random()) * s; return new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, -1).normalize().transformDirection(camera.matrixWorld); };
+    const muzzle = new THREE.Vector3(w.ads > 0.5 ? 0 : 0.13, -0.12, -0.8).applyMatrix4(camera.matrixWorld);
+    this.sound.play(def.melee ? 'knife' : def.sound);
+
+    if (def.melee) this.stab(o, aim(), def);
+    else if (def.rocket) {
+      const d = aim(), wall = this.world.raycast(o, d, 250), end = wall?.point ?? o.clone().addScaledVector(d, 250), path = end.sub(muzzle), dist = path.length();
+      this.explosives.launchRocket(muzzle, path.normalize(), Math.max(0.1, dist - 0.15), def);
+    } else {
+      for (let i = 0; i < (def.pellets ?? 1); i++) {
+        const d = aim(), wall = this.world.raycast(o, d, def.pellets ? 70 : 320);
+        let body = this.enemies.raycast(o, d, wall?.dist ?? 320), through = def.pierce ? 3 : 1;
+        this.fx.tracer(muzzle, (def.pierce ? null : body?.point) ?? wall?.point ?? o.clone().addScaledVector(d, 70));
+        while (body && through-- > 0) {                // prickskyttekulan går igenom flera fiender
+          const far = def.far ? 1 - 0.5 * Math.min(1, Math.max(0, (body.dist - def.near) / (def.far - def.near))) : 1;
+          this.hitEnemy(body, d, def.damage * far, { pierce: def.pierce, quiet: hits.has(body.enemy) }); hits.set(body.enemy, 1);
+          if (!through || !def.pierce) break;
+          body = this.enemies.raycast(o, d, wall?.dist ?? 320, hits);
+        }
+        if (wall && (!body || def.pierce)) { this.fx.impact(wall); if (i < 2 && wall.surface !== 'water' && wall.surface !== 'leaf') this.sound.play(wall.surface, wall.point); }
+      }
+      const side = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0), d = aim();      // tomhylsan ut åt höger
+      const big = def.pellets || def.pierce ? 1.8 : 1;
+      this.fx.addBit(o.clone().addScaledVector(side, 0.16).add(new THREE.Vector3(0, -0.14, 0)).addScaledVector(d, 0.65), side.multiplyScalar(1.8 + Math.random()).add(new THREE.Vector3(0, 1.8, 0)), 0.008 * big, def.pellets ? 0xb03024 : 0xd9a53a, 1.6, 2.6);
+    }
+    player.recoil(def.kick * k, (Math.random() - 0.45) * def.kick * 0.7 * k);
+  }
+
+  stab(o, d, def) {                                    // kniven når fiender rakt framför, även lite snett
+    const reach = new THREE.Vector3(); let best = null, score = def.range;
+    for (const e of this.enemies.list) {
+      if (e.hp <= 0) continue;
+      reach.copy(e.pos).setY(Math.min(o.y, e.pos.y + 1.6)).sub(o); const l = reach.length();
+      if (l < score && reach.dot(d) / l > 0.65) { score = l; best = e; }
+    }
+    if (best) { this.hitEnemy({ enemy: best, part: 'torso', point: o.clone().addScaledVector(d, score * 0.75) }, d, def.damage, { pierce: true }); return; }
+    const wall = this.world.raycast(o, d, def.range); if (wall) { this.fx.addSparks(wall.point, wall.normal, 5); this.sound.play(wall.surface === 'glass' ? 'glass' : 'stone', wall.point); }
+  }
+
+  hitEnemy({ enemy: e, part, point }, d, damage, { pierce = false, quiet = false } = {}) {
+    const head = part === 'head', { dead, armor } = this.enemies.damage(e, damage * DAMAGE[part] * this.pickups.factor('damage'), d, { vest: part === 'torso', pierce });
+    this.fx.bodyHit(point, d.clone().negate(), e.type === 'robot');
+    if (!quiet || dead) this.sound.play(dead ? 'kill' : head ? 'head' : armor ? 'armor' : 'hit');
+    this.mark(dead ? 'kill' : head ? 'head' : armor ? 'vest' : '');
+    if (dead) this.award(e, head ? ', headshot' : '', head ? 50 : 0);
+  }
+  mark(kind) {
+    const m = $('marker'); if (m.className === 'kill' && this.markerTime > 0.2 && kind !== 'kill') return;
+    m.className = kind; m.style.opacity = 1; this.markerTime = kind === 'kill' ? 0.35 : 0.16;
+  }
+  award(e, note, bonus) {
+    const p = Math.round((e.T.points + bonus) * this.diff.points); this.score += p; this.kills++;
+    const li = document.createElement('li'); li.textContent = `${e.T.name}${note} +${p}`; $('feed').prepend(li); while ($('feed').children.length > 4) $('feed').lastChild.remove(); setTimeout(() => li.remove(), 3500);
+  }
+
+  // Explosion: skadar alla i närheten som inte står bakom något. Även dig själv.
+  boom(p, def) {
+    if (def.smoke) { this.fx.smoke(p, def.radius, def.smoke); this.sound.play('smoke', p); return; }
+    const y = heightAt(p.x, p.z), from = p.clone(), v = new THREE.Vector3(), inTown = p.x > BOUNDS.x0 && p.x < BOUNDS.x1 && p.z > BOUNDS.z0 && p.z < BOUNDS.z1;
+    from.y = Math.max(p.y, inTown ? y : p.y) + 0.35;
+    this.fx.blast(from, inTown && p.y - y < 1.2 ? new THREE.Vector3(p.x, y + 0.02, p.z) : null); this.sound.play('boom', p);
+    const force = (target) => { const l = from.distanceTo(target); return l > def.radius || (l > 0.8 && !this.world.clear(from, target)) ? 0 : 1 - (l / def.radius) ** 1.6; };
+    for (const e of [...this.enemies.list]) {
+      if (e.hp <= 0) continue;
+      const f = Math.max(force(v.copy(e.pos).setY(e.pos.y + 1)), force(v.setY(e.pos.y + 1.6))); if (f <= 0) continue;
+      const d = e.pos.clone().sub(p).setY(0).normalize(), { dead } = this.enemies.damage(e, def.damage * f * this.pickups.factor('damage'), d, { vest: true });
+      this.mark(dead ? 'kill' : ''); if (dead) { this.award(e, ', blown up', 25); this.sound.play('kill'); }
+    }
+    const f = force(this.camera.position); if (f > 0) this.hurt(def.damage * f * 0.3, p);
+    this.shake = Math.min(1.6, this.shake + Math.max(0, 1.6 - p.distanceTo(this.camera.position) / 14));
+  }
+
+  throwGrenade() {
+    if (this.throwWait > 0) return;
+    if (!this.grenades) { this.sound.play('click'); this.toast('Out of grenades', 'Get more at a green crate', 1.5); return; }
+    const { camera } = this; camera.updateMatrixWorld();
+    this.grenades--; this.throwWait = 0.8; this.weapon.dip = 0.8; this.sound.play('knife');
+    const d = new THREE.Vector3(0, 0, -1).transformDirection(camera.matrixWorld);
+    this.explosives.throwGrenade(camera.position.clone().addScaledVector(d, 0.3).add(new THREE.Vector3(0, -0.1, 0)), d, this.player.vel, this.nade);
+  }
+
+  pickWeapon(i) { if (this.weapon.select(i)) this.slotTime = 1.8; }
+  cycleWeapon(step) { const { slots, next } = this.weapon, n = slots.length; this.pickWeapon(slots[(slots.indexOf(next) + step + n) % n]); }
+
+  hurt(amount, from) {
+    if (this.over) return;
+    amount *= this.diff.hurt;
+    const stop = Math.min(this.armor, amount * 0.65);                 // västen tar 65 % av skadan tills den är slut
+    if (this.armor > 0 && stop === this.armor) this.toast('Armor destroyed', 'Find a new vest, marked blue on the map', 2);
+    this.armor -= stop; this.health -= amount - stop; this.sinceHurt = 0; this.shake = Math.min(1, this.shake + 0.4); this.sound.play(stop > 0 ? 'armor' : 'hurt');
+    this.hurtFrom = from.clone(); $('arrow').style.opacity = 1; this.arrowTime = 1;
+    if (this.health <= 0) this.die();
+  }
+
+  die() {
+    this.health = 0; this.over = true; this.record = this.score > this.best;
+    if (this.record) { this.best = this.score; try { localStorage.setItem(BEST, this.score); } catch { /* sparas inte i privat läge */ } }
+    this.onDeath?.();
+  }
+
+  toast(title, text, time) { $('toast').innerHTML = `<b></b><span></span>`; $('toast').firstChild.textContent = title; $('toast').lastChild.textContent = text; $('toast').style.opacity = 1; this.toastTime = time; }
+
+  key(code) {
+    if (code === 'KeyR' && this.weapon.startReload()) this.sound.play(this.weapon.def.shells ? 'click' : 'magOut');
+    const n = /^Digit([1-9])$/.exec(code)?.[1]; if (n && n <= this.weapon.slots.length) this.pickWeapon(this.weapon.slots[n - 1]);
+    if (code === 'KeyQ') this.pickWeapon(this.weapon.last);
+    if (code === 'KeyG') this.throwGrenade();
+    if (code === 'KeyM') this.toast(this.sound.toggle() ? 'Sound off' : 'Sound on', '', 1);
+  }
+
+  update(dt) {
+    const { player, weapon: w, mouse: m } = this; this.time += dt;
+    player.slow = w.ads > 0.4 ? 0.55 : 1; player.load = w.def.move * this.pickups.factor('speed'); this.throwWait -= dt; player.noSprint = m.aim || m.fire || w.reload > 0;
+    player.update(dt);
+    const speed = Math.hypot(player.vel.x, player.vel.z);
+    if (player.grounded && player.bob - this.stepAt > Math.PI * 1.15) { this.stepAt = player.bob; this.sound.play('step'); }
+
+    const lit = this.world.solidDistance(this.camera.position, this.sun, 60, player.pos.y + 14) >= 60;
+    const r = w.update(dt, { fire: m.fire, click: m.click, aim: m.aim, sprint: player.sprinting, speed, look: { x: m.dx, y: m.dy }, bob: player.bob, lit, sound: this.sound }); m.dx = m.dy = 0; m.click = false;
+    if (r === 'shot') this.fire();
+    if (r === 'empty') { if (w.startReload()) this.sound.play(w.def.shells ? 'click' : 'magOut'); else { this.sound.play('click'); this.toast('Out of ammo', 'Switch weapon or find a green crate', 2); } }
+
+    if ((this.navTimer -= dt) <= 0) { this.navTimer = 0.45; this.nav.update(player.pos.x, player.pos.z); }
+    this.enemies.update(dt, player, (a, f) => this.hurt(a, f));
+    this.explosives.update(dt, this.enemies);
+    if (this.over) return;
+    this.fx.update(dt);
+
+    if (this.pause > 0) { if ((this.pause -= dt) <= 0) this.nextWave(); }
+    else if (this.queue.length) { if ((this.spawnTimer -= dt) <= 0 && this.enemies.alive < Math.min(4 + this.wave, 9)) { this.spawnTimer = 0.7; this.spawnEnemy(); } }
+    else if (!this.enemies.alive) { this.pause = 6; const bonus = this.wave * 50 * this.diff.points; this.score += bonus; this.toast('Wave cleared', `+${bonus} points. Reload and restock.`, 3.5); }
+
+    this.pickups.update(dt, this);
+    for (const c of this.crates) {
+      if (c.wait > 0) { c.wait -= dt; c.m.visible = c.wait <= 0; continue; }
+      if (Math.hypot(player.pos.x - c.x, player.pos.z - c.z) < 1.3 && (w.refill() || this.grenades < this.nade.max)) { this.grenades = this.nade.max; c.wait = 25; c.m.visible = false; this.sound.play('pickup'); this.toast('Ammo restocked', '', 1.2); }
+    }
+    for (const c of this.vests) {
+      if (c.wait > 0) { c.wait -= dt; c.m.visible = c.wait <= 0; continue; }
+      if (this.armor < ARMOR && Math.hypot(player.pos.x - c.x, player.pos.z - c.z) < 1.3) { this.armor = ARMOR; c.wait = 35; c.m.visible = false; this.sound.play('pickup'); this.toast('New armor vest', '', 1.2); }
+    }
+    this.sinceHurt += dt; if (this.sinceHurt > 4) this.health = Math.min(100, this.health + 14 * dt);
+    this.shake = Math.max(0, this.shake - dt * 3);
+    this.camera.rotation.z = Math.sin(this.time * 47) * 0.012 * this.shake;
+    this.camera.fov = FOV + (w.def.aimFov - FOV) * w.ads + (player.sprinting ? 3 : 0); this.camera.updateProjectionMatrix();
+    this.hud(dt, speed);
+  }
+
+  set(id, v) { if (this.shown?.[id] !== v) { (this.shown ??= {})[id] = v; $(id).textContent = v; } }
+
+  hud(dt = 0, speed = 0) {
+    const w = this.weapon, left = this.queue.length + this.enemies.alive;
+    this.set('ammo', w.def.melee ? '' : w.ammo); this.set('reserve', w.def.melee ? '' : Number.isFinite(w.reserve) ? w.reserve : '∞'); this.set('weapon', w.def.name); this.set('nades', `${this.nade.name} ${this.grenades}`);
+    $('vestbar').style.width = `${this.armor}%`; $('scope').style.opacity = w.scoped ? 1 : 0;
+    if (this.slotShown !== w.next) { this.slotShown = w.next; [...$('slots').children].forEach((li, i) => li.classList.toggle('on', w.slots[i] === w.next)); } this.set('score', this.score); this.set('place', placeAt(this.player.pos.x, this.player.pos.z));
+    this.set('boost', this.pickups.status);
+    this.set('wave', this.wave ? `Wave ${this.wave}` : 'Get ready'); this.set('left', this.pause > 0 ? '' : left === 1 ? '1 enemy left' : `${left} enemies left`);
+    $('ammo').classList.toggle('low', w.ammo <= w.def.mag / 4); $('bar').style.width = `${this.health}%`; $('bar').classList.toggle('low', this.health < 35); $('reload').style.opacity = w.reload > 0 ? 1 : 0;
+    $('hurt').style.opacity = Math.max(0, 1 - this.sinceHurt * 2.5) * 0.6 + Math.max(0, 0.5 - this.health / 100);
+    const fade = (id, key, over) => { if (this[key] > 0) { this[key] -= dt; $(id).style.opacity = Math.min(1, Math.max(0, this[key] / over)); } };
+    fade('marker', 'markerTime', 0.1); fade('slots', 'slotTime', 0.4); fade('toast', 'toastTime', 0.5); fade('arrow', 'arrowTime', 0.6);
+    if (this.arrowTime > 0) { const dx = this.hurtFrom.x - this.camera.position.x, dz = this.hurtFrom.z - this.camera.position.z; $('arrow').style.transform = `rotate(${-Math.atan2(-dx, -dz) + this.player.yaw}rad)`; }
+    const cross = $('cross'), gap = Math.tan(w.spread(speed)) / Math.tan(FOV * Math.PI / 360) * innerHeight / 2 + 3;
+    cross.style.setProperty('--g', `${gap.toFixed(1)}px`); cross.style.opacity = (w.ads > 0.5 && !w.def.pellets) || w.run > 0.5 || w.reload > 0 ? 0 : 1;
+    if ((this.mapTick = (this.mapTick ?? 0) + 1) % 3 === 0) this.radar();
+  }
+
+  drawMap() {                                          // hela kartan ritas en gång, sedan visas bara en bit av den
+    const { nav } = this, c = document.createElement('canvas'); c.width = nav.width; c.height = nav.height; const g = c.getContext('2d'), im = g.createImageData(c.width, c.height);
+    nav.blocked.forEach((b, i) => im.data.set(b ? [70, 80, 90, 255] : [196, 190, 176, 255], i * 4)); g.putImageData(im, 0, 0); return c;
+  }
+  radar() {
+    const c = $('map'), g = c.getContext('2d'), R = c.width / 2, S = 2.1, { x, z } = this.player.pos, yaw = this.player.yaw;
+    g.save(); g.fillStyle = SITE.water ? '#1f3f4b' : '#46505a'; g.fillRect(0, 0, c.width, c.height); g.translate(R, R); g.rotate(yaw); g.scale(S, S); g.imageSmoothingEnabled = false;
+    g.drawImage(this.map, BOUNDS.x0 - x, BOUNDS.z0 - z);
+    const dot = (px, pz, color, r, edge) => { let a = px - x, b = pz - z; const l = Math.hypot(a, b), m = R / S - 4; if (l > m) { if (!edge) return; a *= m / l; b *= m / l; } g.fillStyle = color; g.beginPath(); g.arc(a, b, r, 0, 7); g.fill(); };
+    for (const k of this.crates) if (k.wait <= 0) dot(k.x, k.z, '#2f9e44', 2.2, this.weapon.low);
+    for (const k of this.vests) if (k.wait <= 0) dot(k.x, k.z, '#1c7ed6', 2.2, this.armor < 25);
+    for (const i of this.pickups.items) if (i.wait <= 0) dot(i.x, i.z, i.k.dot, i.id === 'heavy' ? 2.8 : 2, i.k.urgent?.(this));
+    for (const e of this.enemies.list) if (e.hp > 0) dot(e.pos.x, e.pos.z, e.type === 'robot' ? '#e8590c' : '#d6182b', e.type === 'robot' ? 2.8 : 2.1, true);
+    g.restore(); g.fillStyle = '#f5c518'; g.beginPath(); g.moveTo(R, R - 8); g.lineTo(R + 6, R + 6); g.lineTo(R, R + 3); g.lineTo(R - 6, R + 6); g.fill();
+  }
+}

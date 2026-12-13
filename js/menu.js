@@ -1,0 +1,125 @@
+// Startmeny, paus, slutskärm och inställningar.
+// Lägen: 'start' (kameran åker runt i staden), 'playing', 'paused' och 'over'.
+import { ID, SITE, SITES, chooseCity } from './site.js';
+import { CHOICES, LOADOUT } from './arsenal.js';
+
+const $ = (id) => document.getElementById(id);
+const KEY = 'gamlastan.settings', RELOCK = 1300;       // webbläsaren vägrar låsa musen igen direkt efter Esc
+const DEFAULTS = { ...LOADOUT, difficulty: 'normal', quality: 'high', volume: 70, sensitivity: 100 };
+const OPTIONS = { difficulty: ['easy', 'normal', 'hard'], quality: ['low', 'medium', 'high'], ...Object.fromEntries(Object.entries(CHOICES).map(([k, list]) => [k, list.map((d) => d.id)])) };
+const stats = (d) => (d.smoke ? `${d.max} grenades, lasts ${d.smoke} s` : d.fuse ? `${d.max} grenades, ${d.radius} m blast` : `${d.pellets ? `${d.pellets}×` : ''}${d.damage} damage, ${d.mag} ${d.mag === 1 ? 'shot' : 'shots'}`);
+
+// Kameraåkningar bakom startmenyn: [från x, y, z, vridning, lutning], [till ...], vinklar i grader
+const SHOTS = SITE.shots, SHOT_TIME = 11, FADE = 0.9;
+
+export class Menu {
+  constructor({ pictures, game, player, canvas, camera, setQuality }) {
+    Object.assign(this, { game, player, canvas, camera, setQuality, state: 'start', unlockedAt: -1e9, time: 0 });
+    this.still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.settings = { ...DEFAULTS };
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEY)) ?? {};
+      for (const k of Object.keys(OPTIONS)) if (OPTIONS[k].includes(saved[k])) this.settings[k] = saved[k];
+      for (const [k, lo, hi] of [['volume', 0, 100], ['sensitivity', 20, 250]]) if (saved[k] >= lo && saved[k] <= hi) this.settings[k] = +saved[k];
+    } catch { /* inget sparat */ }
+
+    // En ny omgång börjar alltid med att man väljer vapen.
+    $('play').onclick = () => (this.state === 'paused' ? this.play(false) : this.view('loadout'));
+    $('restart').onclick = $('toLoadout').onclick = () => this.view('loadout');
+    $('start').onclick = () => this.play(true);
+    this.cards(pictures);
+    $('quit').onclick = () => { game.leave(); this.set('start'); };
+    $('toCities').onclick = () => this.view('cities');
+    for (const [id, c] of Object.entries(SITES)) {
+      const b = document.createElement('button'), n = document.createElement('b'), t = document.createElement('small');
+      n.textContent = c.label ?? c.name; t.textContent = c.sights; b.append(n, t);
+      if (id === ID) b.setAttribute('aria-current', 'true');
+      b.onclick = () => { if (id === ID) return this.view('main'); t.textContent = 'Loading …'; chooseCity(id); };
+      $('cities').append(b);
+    }
+    $('toHelp').onclick = () => this.view('help');
+    $('toSettings').onclick = () => this.view('settings');
+    for (const b of document.querySelectorAll('.back')) b.onclick = () => this.view('main');
+    addEventListener('keydown', (e) => { if (e.code === 'Escape' && this.state !== 'playing') this.view('main'); });
+
+    const forms = [$('settings'), $('loadout')], field = (k) => forms.map((f) => f.elements[k]).find(Boolean);
+    for (const [k, v] of Object.entries(this.settings)) field(k).value = v;
+    const changed = () => {
+      for (const k of Object.keys(OPTIONS)) this.settings[k] = field(k).value;
+      for (const k of ['volume', 'sensitivity']) this.settings[k] = +field(k).value;
+      this.apply();
+      try { localStorage.setItem(KEY, JSON.stringify(this.settings)); } catch { /* sparas inte i privat läge */ }
+    };
+    for (const f of forms) { f.oninput = changed; f.onsubmit = (e) => e.preventDefault(); }
+
+    document.addEventListener('pointerlockchange', () => this.lockChanged());
+    game.onDeath = () => { player.active = false; this.set('over'); document.exitPointerLock(); };
+    this.apply(); this.set('start');
+  }
+
+  cards(pictures) {                                    // ett kort per vapen och granat
+    for (const [slot, list] of Object.entries(CHOICES)) for (const d of list) {
+      const l = document.createElement('label'), i = document.createElement('input'), s = document.createElement('span'), n = document.createElement('b'), t = document.createElement('small'), u = document.createElement('small');
+      i.type = 'radio'; i.name = slot; i.value = d.id; n.textContent = d.name; t.textContent = d.text; u.textContent = stats(d);
+      s.append(pictures[d.id], n, t, u); l.append(i, s); $(`pick-${slot}`).append(l);
+    }
+  }
+
+  apply() {
+    const s = this.settings;
+    for (const k of Object.keys(CHOICES)) this.game.loadout[k] = s[k];
+    this.game.difficulty = s.difficulty; this.player.sensitivity = s.sensitivity / 100; this.game.sound.setVolume(s.volume / 100);
+    $('volumeOut').textContent = `${s.volume}%`; $('sensitivityOut').textContent = `${s.sensitivity}%`;
+    if (this.quality !== s.quality) { this.quality = s.quality; this.setQuality(s.quality); }
+  }
+
+  async play(fresh) {
+    if (this.waiting) return;
+    this.waiting = true; this.fresh = fresh;
+    const wait = this.unlockedAt + RELOCK - performance.now();
+    if (wait > 0) { $('note').textContent = 'Starting …'; await new Promise((r) => setTimeout(r, wait)); }
+    $('note').textContent = '';
+    try { await this.canvas.requestPointerLock(); } catch { $('note').textContent = 'The browser did not capture the mouse. Click again.'; }
+    this.waiting = false;
+  }
+
+  lockChanged() {
+    const on = document.pointerLockElement === this.canvas, { game, player } = this;
+    player.keys.clear(); game.mouse.fire = game.mouse.aim = game.mouse.click = false;
+    if (on) {
+      game.sound.unlock();
+      if (this.fresh || !game.started || game.over) game.reset();
+      this.fresh = false; player.active = true; this.set('playing');
+    } else {
+      this.unlockedAt = performance.now(); player.active = false;
+      if (this.state === 'playing') this.set('paused');
+    }
+  }
+
+  set(state) {
+    const { game } = this; this.state = state; this.time = 0;
+    document.body.classList.toggle('playing', state === 'playing'); document.body.dataset.state = state;
+    $('title').textContent = { paused: 'Paused', over: 'Game over' }[state] ?? SITE.name;
+    $('play').textContent = { paused: 'Resume', over: 'Play again' }[state] ?? 'Play';
+    $('restart').hidden = state !== 'paused'; $('quit').hidden = state === 'start'; $('toCities').hidden = $('toLoadout').hidden = state === 'paused'; $('veil').style.opacity = 0;
+    $('result').textContent = state === 'over' ? `Wave ${game.wave}, ${game.kills} ${game.kills === 1 ? 'enemy' : 'enemies'} down, ${game.score} points. ${game.record ? 'New best score!' : `Best score: ${game.best}.`}`
+      : state === 'paused' ? `Wave ${Math.max(1, game.wave)}, ${game.score} points.` : game.best ? `Best score: ${game.best}` : SITE.line;
+    if (state !== 'playing') this.view('main');
+  }
+
+  view(name) {
+    for (const v of document.querySelectorAll('.view')) v.hidden = v.id !== `view-${name}`;
+    if (this.state !== 'playing') (name === 'loadout' ? $('start') : document.querySelector(`#view-${name} button`))?.focus({ preventScroll: true });
+  }
+
+  // Långsamma kameraåkningar så länge startmenyn visas.
+  update(dt) {
+    if (this.state !== 'start') return;
+    this.time += dt;
+    const n = this.still ? 0 : Math.floor(this.time / SHOT_TIME), t = this.still ? 0 : this.time % SHOT_TIME, [a, b] = SHOTS[n % SHOTS.length];
+    const [x, y, z, yaw, pitch] = a.map((v, i) => v + (b[i] - v) * t / SHOT_TIME), k = Math.PI / 180, cam = this.camera;
+    cam.position.set(x, y, z); cam.rotation.set(pitch * k, yaw * k, 0);
+    if (cam.fov !== 62) { cam.fov = 62; cam.updateProjectionMatrix(); }
+    if (!this.still) $('veil').style.opacity = Math.max(0, n || t > FADE ? 1 - t / FADE : 0, 1 - (SHOT_TIME - t) / FADE);
+  }
+}

@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>City shooter</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#33444f;color:#fff;font:17px/1.5 Georgia,"Times New Roman",serif}
+canvas{position:fixed;inset:0;display:block}
+#veil{position:fixed;inset:0;background:#0d141a;opacity:0;pointer-events:none}
+#menu{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:safe center;align-items:flex-start;gap:22px;overflow:auto;padding:clamp(24px,5vw,72px);background:linear-gradient(to right,rgba(13,20,26,.9),rgba(13,20,26,.62) 38%,transparent 75%)}
+h1{margin:0;font-size:clamp(52px,8vw,104px);line-height:.95;font-weight:400;text-shadow:0 2px 24px rgba(0,0,0,.4)}
+#menu p{margin:0;max-width:34em}
+#result{font-size:20px}
+#note{min-height:1.5em;color:#f5c518}
+.view{display:flex;flex-direction:column;align-items:flex-start;gap:20px;width:min(100%,640px)}
+body:not(.ready) .view{display:none}
+#menu:has(#view-cities:not([hidden])),#menu:has(#view-help:not([hidden])),#menu:has(#view-settings:not([hidden])){background:linear-gradient(to right,rgba(13,20,26,.9) 520px,rgba(13,20,26,.78) 760px,rgba(13,20,26,.35))}
+nav{display:flex;flex-direction:column;gap:8px;width:260px}
+button{font:inherit;font-size:21px;min-height:50px;padding:8px 22px;border:0;text-align:left;background:rgba(255,255,255,.12);color:#fff;cursor:pointer}
+button:hover{background:rgba(255,255,255,.24)}
+button.primary{background:#f5c518;color:#14202b;font-size:25px;min-height:60px}
+button.primary:hover{background:#ffd84a}
+#cities{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:8px;width:100%}
+#cities b,#cities small{display:block;font-weight:400}
+#cities b{font-size:23px}
+#cities [aria-current]{background:#f5c518;color:#14202b}
+button:focus-visible,input:focus-visible,input:focus-visible+span{outline:3px solid #fff;outline-offset:3px}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:7px 32px;margin:0;width:100%}
+dl div{display:flex;gap:12px}
+dt{color:#f5c518;width:8em;flex:none}
+dd{margin:0}
+form{display:flex;flex-direction:column;gap:20px;width:100%}
+fieldset{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;border:0}
+legend{padding:0 0 6px;font-size:19px}
+fieldset input{position:absolute;opacity:0}
+fieldset span{display:block;min-width:104px;padding:10px 18px;text-align:center;background:rgba(255,255,255,.12);cursor:pointer}
+fieldset span:hover{background:rgba(255,255,255,.24)}
+fieldset input:checked+span{background:#f5c518;color:#14202b}
+small{font-size:15px}
+fieldset small{flex-basis:100%;opacity:.85}
+.range{display:grid;grid-template-columns:8em minmax(0,1fr) 3.5em;align-items:center;gap:14px;font-size:19px}
+.range input{width:100%;height:32px;accent-color:#f5c518}
+#view-loadout{width:min(100%,1180px);gap:16px}
+#menu:has(#view-loadout:not([hidden])){background:rgba(13,20,26,.84);gap:12px;padding-block:24px}
+#menu:has(#view-loadout:not([hidden])) h1{font-size:40px}
+#loadout{display:grid;grid-template-columns:1fr 1fr;gap:14px 28px}
+#loadout fieldset{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,142px),1fr));align-content:start;min-width:0}
+#pick-primary{grid-column:1/-1}
+#loadout legend{padding-bottom:4px}
+#loadout label{display:flex}
+#loadout span{width:100%;min-width:0;padding:8px 10px 10px;text-align:left;line-height:1.3}
+#loadout canvas{position:static;width:100%;height:auto;margin-bottom:6px}
+#loadout b,#loadout small{display:block;font-weight:400}
+#loadout b{font-size:18px}
+#loadout small{font-size:14px;opacity:.85}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+.row button{min-height:60px}
+.row .primary{width:260px}
+@media(max-width:820px){#loadout{grid-template-columns:1fr}}
+[hidden]{display:none!important}
+#hud{display:none;pointer-events:none;text-shadow:0 1px 6px rgba(0,0,0,.85)}
+#hud>*{position:fixed}
+#hud::before{content:'';position:fixed;inset:0;background:radial-gradient(ellipse at center,transparent 58%,rgba(8,14,20,.38))}
+#hurt{inset:0;background:radial-gradient(ellipse at center,transparent 45%,rgba(150,10,10,.85));opacity:0}
+#vital{left:28px;bottom:24px;width:230px}
+#place{font-size:22px;margin-bottom:6px}
+#boost{font-size:19px;color:#e599f7;white-space:nowrap}
+#health{height:12px;background:rgba(10,14,18,.6)}
+#bar{height:100%;background:#f3f1ea;transition:width .15s}
+#bar.low{background:#e03131}
+#vest{height:7px;margin-bottom:4px;background:rgba(10,14,18,.6)}
+#vestbar{height:100%;background:#4dabf7;transition:width .15s}
+#weapon{font-size:20px}
+#nades{font-size:17px;opacity:.85}
+#slots{left:50%;bottom:24px;transform:translateX(-50%);display:flex;flex-wrap:wrap;justify-content:center;gap:4px 18px;width:min(60vw,640px);margin:0;padding:0;list-style:none;opacity:0}
+#slots b{font-weight:400;opacity:.65}
+#slots .on{color:#f5c518}
+#scope{inset:0;opacity:0;background:linear-gradient(#000,#000) center/1.5px 76vmin no-repeat,linear-gradient(#000,#000) center/76vmin 1.5px no-repeat,radial-gradient(circle at center,transparent 37.5vmin,#000 38.2vmin)}
+#scope::after{content:'';position:absolute;left:50%;top:50%;width:5px;height:5px;margin:-2.5px;border-radius:50%;background:#e03131}
+#gun{right:28px;bottom:18px;text-align:right;font-variant-numeric:tabular-nums lining-nums}
+#ammo{font-size:54px;line-height:1}
+#ammo.low{color:#ff6b5e}
+#reserve{font-size:24px;opacity:.85}
+#reload{font-size:17px;opacity:0}
+#waves{top:22px;left:50%;transform:translateX(-50%);text-align:center;line-height:1.3}
+#wave{font-size:26px}
+#left{min-height:1.3em}
+#points{top:22px;left:28px;font-size:26px;font-variant-numeric:tabular-nums lining-nums}
+#points small{font-size:16px}
+#map{inset:20px 24px auto auto;width:160px;height:160px;border-radius:50%;border:3px solid rgba(20,32,43,.75)}
+#feed{right:28px;top:196px;margin:0;padding:0;list-style:none;text-align:right}
+#toast{top:24%;left:50%;transform:translateX(-50%);text-align:center;opacity:0;width:min(90vw,700px)}
+#toast b{display:block;font-size:52px;line-height:1.1;font-weight:400;color:#f5c518}
+#toast span{font-size:21px}
+#cross,#marker,#arrow{left:50%;top:50%;width:0;height:0}
+#cross i{position:absolute;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.5)}
+#cross i:nth-child(1),#cross i:nth-child(2){width:2px;height:9px;left:-1px}
+#cross i:nth-child(3),#cross i:nth-child(4){width:9px;height:2px;top:-1px}
+#cross i:nth-child(1){bottom:var(--g)}#cross i:nth-child(2){top:var(--g)}#cross i:nth-child(3){right:var(--g)}#cross i:nth-child(4){left:var(--g)}
+#marker{opacity:0}
+#marker i{position:absolute;width:3px;height:13px;left:-1.5px;top:-6.5px;background:#fff;box-shadow:0 0 2px #000;transform:rotate(calc(45deg + var(--n)*90deg)) translateY(-14px)}
+#marker.vest i{background:#4dabf7}
+#marker.head i{background:#f5c518}
+#marker.kill i{background:#ff3b30;height:18px}
+#arrow{opacity:0}
+#arrow i{position:absolute;left:-46px;top:-150px;width:92px;height:26px;background:#e03131;clip-path:polygon(50% 0,100% 100%,50% 62%,0 100%)}
+.playing #menu,.playing #veil,.look #menu{display:none}
+.playing #hud{display:block}
+</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+</head>
+<body>
+<div id="veil"></div>
+<main id="menu">
+  <h1 id="title">&nbsp;</h1>
+  <p id="status" role="status">Loading … (run python start.py if nothing happens)</p>
+  <section class="view" id="view-main">
+    <p id="result"></p>
+    <nav>
+      <button id="play" class="primary">Play</button>
+      <button id="restart" hidden>Restart</button>
+      <button id="toLoadout">Choose weapons</button>
+      <button id="toCities">Choose city</button>
+      <button id="toHelp">How to play</button>
+      <button id="toSettings">Settings</button>
+      <button id="quit" hidden>Main menu</button>
+    </nav>
+  </section>
+  <section class="view" id="view-loadout" hidden>
+    <form id="loadout">
+      <fieldset id="pick-primary"><legend>Main weapon</legend></fieldset>
+      <fieldset id="pick-pistol"><legend>Pistol</legend></fieldset>
+      <fieldset id="pick-grenade"><legend>Grenade</legend></fieldset>
+    </form>
+    <div class="row"><button id="start" class="primary">Start game</button><button class="back">Back</button></div>
+  </section>
+  <section class="view" id="view-cities" hidden>
+    <div id="cities"></div>
+    <button class="back">Back</button>
+  </section>
+  <section class="view" id="view-help" hidden>
+    <dl>
+      <div><dt>W A S D</dt><dd>Move</dd></div>
+      <div><dt>Mouse</dt><dd>Look</dd></div>
+      <div><dt>Left click</dt><dd>Shoot</dd></div>
+      <div><dt>Right click</dt><dd>Aim</dd></div>
+      <div><dt>1–3 or wheel</dt><dd>Switch weapon</dd></div>
+      <div><dt>Q</dt><dd>Previous weapon</dd></div>
+      <div><dt>R</dt><dd>Reload</dd></div>
+      <div><dt>G</dt><dd>Throw grenade</dd></div>
+      <div><dt>Shift</dt><dd>Sprint</dd></div>
+      <div><dt>C</dt><dd>Crouch (hold)</dd></div>
+      <div><dt>Space</dt><dd>Jump</dd></div>
+      <div><dt>M</dt><dd>Sound on/off</dd></div>
+      <div><dt>Esc</dt><dd>Pause</dd></div>
+    </dl>
+    <p>You carry one main weapon, one pistol, a knife and one kind of grenade. Choose them before each new game.</p>
+    <p>Crouch behind low walls and sandbags, or shoot through the gap in the tall walls.</p>
+    <p>Green crates refill ammo and grenades. Blue vests replace your armor. Heavy body armor protects even more.</p>
+    <p>Medkits give full health. Adrenaline makes you run faster and power rounds do double damage, both for 15 seconds.</p>
+    <p>On the map: green is ammo or grenades, blue is armor, white is a medkit, purple is a boost.</p>
+    <p>Health returns when you avoid fire for four seconds. Enemy vests only cover the chest, so aim for the head.</p>
+    <button class="back">Back</button>
+  </section>
+  <section class="view" id="view-settings" hidden>
+    <form id="settings">
+      <fieldset><legend>Difficulty</legend>
+        <label><input type="radio" name="difficulty" value="easy"><span>Easy</span></label>
+        <label><input type="radio" name="difficulty" value="normal"><span>Normal</span></label>
+        <label><input type="radio" name="difficulty" value="hard"><span>Hard</span></label>
+        <small>Easy gives half points, Hard gives 1.5×. Applies from the next new game.</small>
+      </fieldset>
+      <fieldset><legend>Graphics</legend>
+        <label><input type="radio" name="quality" value="low"><span>Low</span></label>
+        <label><input type="radio" name="quality" value="medium"><span>Medium</span></label>
+        <label><input type="radio" name="quality" value="high"><span>High</span></label>
+        <small>Choose a lower level if the game stutters.</small>
+      </fieldset>
+      <label class="range">Volume <input type="range" name="volume" min="0" max="100" step="5"><output id="volumeOut"></output></label>
+      <label class="range">Mouse speed <input type="range" name="sensitivity" min="20" max="250" step="5"><output id="sensitivityOut"></output></label>
+    </form>
+    <button class="back">Back</button>
+  </section>
+  <p id="note" role="status"></p>
+</main>
+<div id="hud">
+  <div id="scope"></div>
+  <div id="hurt"></div>
+  <div id="arrow"><i></i></div>
+  <div id="cross"><i></i><i></i><i></i><i></i></div>
+  <div id="marker"><i style="--n:0"></i><i style="--n:1"></i><i style="--n:2"></i><i style="--n:3"></i></div>
+  <div id="points"><span id="score">0</span> <small>points</small></div>
+  <div id="waves"><div id="wave"></div><div id="left"></div></div>
+  <canvas id="map" width="160" height="160"></canvas>
+  <ul id="feed"></ul>
+  <div id="toast"></div>
+  <div id="vital"><div id="boost"></div><div id="place"></div><div id="vest"><div id="vestbar"></div></div><div id="health"><div id="bar"></div></div></div>
+  <ul id="slots"></ul>
+  <div id="gun"><div id="reload">Reloading …</div><div id="weapon"></div><span id="ammo"></span> <span id="reserve"></span><div id="nades"></div></div>
+</div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
