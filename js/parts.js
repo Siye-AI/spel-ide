@@ -55,12 +55,12 @@ function human(o) {
   o.head(head);
 
   const aim = new Part(), x = -0.09;
-  aim.limb([-0.2, 0, 0], [-0.31, -0.22, 0.1], 0.065, 0.052, cloth).limb([-0.31, -0.22, 0.1], [x, -0.1, 0.3], 0.05, 0.038, cloth).ball(0.045, x, -0.09, 0.32, glove);
-  aim.limb([0.2, 0, 0], [0.2, -0.21, 0.22], 0.065, 0.052, cloth).limb([0.2, -0.21, 0.22], [x + 0.04, -0.05, 0.54], 0.05, 0.038, cloth).ball(0.045, x + 0.03, -0.045, 0.56, glove);
+  aim.limb([-0.2, 0, 0], [-0.31, -0.22, 0.1], 0.065, 0.052, cloth).limb([-0.31, -0.22, 0.1], [x, -0.1, 0.3], 0.05, 0.038, o.forearm ?? cloth).ball(0.045, x, -0.09, 0.32, glove);
+  aim.limb([0.2, 0, 0], [0.2, -0.21, 0.22], 0.065, 0.052, cloth).limb([0.2, -0.21, 0.22], [x + 0.04, -0.05, 0.54], 0.05, 0.038, o.forearm ?? cloth).ball(0.045, x + 0.03, -0.045, 0.56, glove);
   o.gun(aim, x);
 
   const thigh = new Part().limb([0, 0, 0], [0, -leg, 0], 0.09, 0.062, o.pants ?? cloth);
-  const shin = new Part().limb([0, 0, 0], [0, -leg + 0.07, 0], 0.062, 0.048, o.pants ?? cloth)
+  const shin = new Part().limb([0, 0, 0], [0, -leg + 0.07, 0], 0.062, 0.048, o.shin ?? o.pants ?? cloth)
     .box(0.1, 0.17, 0.12, 0, -leg + 0.1, 0, boots).box(0.105, 0.085, 0.27, 0, -leg + 0.015, 0.055, boots).box(0.11, 0.13, 0.05, 0, 0, 0.055, o.knee ?? o.pants ?? cloth);
   if (o.holster) thigh.box(0.06, 0.18, 0.12, 0, -0.18, 0, vest);
   return { torso, head, aim, thigh, shin, leg, hip: 0.095, shoulder: 0.47, neck: 0.6, muzzle: [x, 0.03, o.muzzle] };
@@ -89,6 +89,66 @@ function soldier() {
   });
 }
 
+// ---- Avatarer som spelaren kan välja. De syns i tredjeperson (V) ----
+const rifle = (a, x) => { const G = 0x1a1b18; a.box(0.045, 0.08, 0.28, x, 0.01, 0.34, G).box(0.05, 0.055, 0.24, x, 0.02, 0.58, 0x2d2f33).limb([x, 0.03, 0.68], [x, 0.03, 0.9], 0.013, 0.012, G, false)
+  .box(0.03, 0.18, 0.06, x, -0.1, 0.42, G, [0.25, 0, 0]).box(0.038, 0.09, 0.24, x, -0.01, 0.1, 0x2d2f33); };
+const eyes = (h) => h.box(0.022, 0.012, 0.01, 0.035, 0.115, 0.108, 0x1d1814).box(0.022, 0.012, 0.01, -0.035, 0.115, 0.108, 0x1d1814);
+// Tröjnummer på ryggen, byggt av små block. Ryggen tittar mot -z, så +x är till vänster sett bakifrån.
+function number(t, digits, color) {
+  const seg = { 1: ['r1', 'r2'], 0: ['t', 'b', 'l1', 'l2', 'r1', 'r2'], 7: ['t', 'r1', 'r2'] }, w = 0.075, z = -0.156;
+  digits.split('').forEach((d, i) => {
+    const cx = (digits.length - 1) * w * 0.5 - i * w * 1.4;
+    for (const s of seg[d]) {
+      const side = s[0] === 'l' ? 1 : -1, y = 0.37 + (s[1] === '1' ? 0.045 : -0.045);
+      if (s === 't' || s === 'b') t.box(w, 0.018, 0.01, cx, 0.37 + (s === 't' ? 0.09 : -0.09), z, color);
+      else t.box(0.018, 0.1, 0.01, cx + side * w / 2, y, z, color);
+    }
+  });
+}
+// Fotbollsspelare: kortärmad tröja, shorts, strumpor och skor.
+function footballer({ shirt, shorts, socks, skin, hair, beard, back, num, head }) {
+  return human({
+    cloth: shirt, vest: shirt, pouch: shirt, belt: shorts, neck: skin, skin, glove: skin, forearm: skin, boots: 0x15161a, knee: socks, shin: socks, muzzle: 0.93,
+    pants: (x, y) => (y > -0.24 ? shorts : skin),
+    torso: (t) => number(t, num, back),
+    head: (h) => { eyes(h); if (beard) h.box(0.17, 0.075, 0.09, 0, 0.035, 0.05, beard); head(h, hair); },
+    gun: rifle,
+  });
+}
+
+export const AVATARS = [
+  { id: 'soldier', name: 'Soldier', text: 'Camouflage and a helmet' },
+  { id: 'trump', name: 'Donald Trump', text: 'Blue suit and a red tie' },
+  { id: 'messi', name: 'Messi', text: 'Argentina, number 10' },
+  { id: 'ronaldo', name: 'Ronaldo', text: 'Portugal, number 7' },
+  { id: 'zlatan', name: 'Zlatan', text: 'Sweden, number 10' },
+  { id: 'swat', name: 'SWAT', text: 'Black gear and a visor' },
+  { id: 'robot', name: 'Robot', text: 'Big, heavy and made of steel' },
+];
+export const AVATAR_TINT = { soldier: 0x8fb4ff, swat: 0x8fb4ff };   // så man inte blandar ihop sig med fienderna
+
+function trump() {
+  const S = 0x1f2a44, SKIN = 0xe9a477, HAIR = 0xf0cd6e;
+  return human({
+    cloth: S, vest: S, pouch: S, belt: S, neck: SKIN, skin: SKIN, glove: SKIN, boots: 0x101010, muzzle: 0.93,
+    torso: (t) => t.box(0.15, 0.12, 0.02, 0, 0.47, 0.152, 0xf4f4f0).box(0.05, 0.3, 0.02, 0, 0.33, 0.162, 0xc8102e).box(0.07, 0.04, 0.025, 0, 0.48, 0.165, 0xa50d25),
+    head: (h) => { eyes(h); h.half(0.115, 0, 0.13, -0.008, HAIR, [1.04, 0.85, 1.12]).box(0.2, 0.045, 0.1, 0, 0.212, 0.055, HAIR, [0.3, 0, 0.08]); },
+    gun: rifle,
+  });
+}
+const messi = () => footballer({
+  shirt: (x) => (Math.floor(x / 0.075 + 100.5) % 2 ? 0xf6f8fa : 0x75aadb), shorts: 0x15171c, socks: 0xf2f2f2, skin: 0xd9a27c, beard: 0x4a3222, back: 0x15171c, num: '10',
+  head: (h, c) => h.half(0.112, 0, 0.12, -0.012, 0x4a3222, [1, 0.9, 1.08]),
+});
+const ronaldo = () => footballer({
+  shirt: 0xc8102e, shorts: 0x0b6e3a, socks: 0xc8102e, skin: 0xcf9a74, back: 0xf5c518, num: '7',
+  head: (h) => h.half(0.11, 0, 0.13, -0.01, 0x1c1612, [1, 0.8, 1.05]).box(0.12, 0.05, 0.09, 0, 0.215, 0.02, 0x1c1612),
+});
+const zlatan = () => footballer({
+  shirt: 0xfecc02, shorts: 0x005293, socks: 0xfecc02, skin: 0xd8a07a, beard: 0x2a1f18, back: 0x005293, num: '10',
+  head: (h) => h.half(0.113, 0, 0.12, -0.015, 0x2a1f18, [1, 0.9, 1.1]).ball(0.05, 0, 0.17, -0.12, 0x2a1f18),
+});
+
 function robot() {
   const A = 0xd5d8da, D = 0x35393d, O = 0xe0761c, leg = 0.52;
   const torso = new Part().box(0.3, 0.16, 0.24, 0, 0, 0, D).limb([0, 0.05, 0], [0, 0.26, 0], 0.085, 0.085, D, false)
@@ -112,7 +172,7 @@ function robot() {
 
 export function buildModels() {
   const out = {};
-  for (const [name, m] of Object.entries({ swat: swat(), soldier: soldier(), robot: robot() })) {
+  for (const [name, m] of Object.entries({ swat: swat(), soldier: soldier(), robot: robot(), trump: trump(), messi: messi(), ronaldo: ronaldo(), zlatan: zlatan() })) {
     for (const k of ['torso', 'head', 'aim', 'thigh', 'shin']) m[k] = m[k].build();
     if (m.glow) for (const k in m.glow) m.glow[k] = m.glow[k].build();
     out[name] = m;

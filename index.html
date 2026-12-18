@@ -14,6 +14,15 @@ canvas{position:fixed;inset:0;display:block}
 h1{margin:0;font-size:clamp(52px,8vw,104px);line-height:.95;font-weight:400;text-shadow:0 2px 24px rgba(0,0,0,.4)}
 #menu p{margin:0;max-width:34em}
 #result{font-size:20px}
+h1.killed{color:#ff4b3e}
+#tally{font-size:30px;line-height:1}
+#tally b{font-size:76px;font-weight:400;color:#f5c518}
+#death{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:6px;pointer-events:none;background:radial-gradient(ellipse at center,rgba(60,0,0,.35),rgba(120,0,0,.8));text-shadow:0 3px 18px rgba(0,0,0,.8);animation:killed .5s ease-out}
+#death b{font-size:clamp(80px,14vw,170px);line-height:1;font-weight:400;letter-spacing:.08em;color:#ff3b30}
+#death span{font-size:clamp(30px,4vw,48px)}
+.dead #death{display:flex}
+.dead #toast,.dead #cross,.dead #marker,.dead #arrow,.dead #feed{visibility:hidden}
+@keyframes killed{from{opacity:0;transform:scale(1.25)}}
 #note{min-height:1.5em;color:#f5c518}
 .view{display:flex;flex-direction:column;align-items:flex-start;gap:20px;width:min(100%,640px)}
 body:not(.ready) .view{display:none}
@@ -48,7 +57,8 @@ fieldset small{flex-basis:100%;opacity:.85}
 #menu:has(#view-loadout:not([hidden])) h1{font-size:40px}
 #loadout{display:grid;grid-template-columns:1fr 1fr;gap:14px 28px}
 #loadout fieldset{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,142px),1fr));align-content:start;min-width:0}
-#pick-primary{grid-column:1/-1}
+#pick-primary,#pick-avatar{grid-column:1/-1}
+#pick-avatar{grid-template-columns:repeat(auto-fit,minmax(min(100%,118px),1fr))!important}
 #loadout legend{padding-bottom:4px}
 #loadout label{display:flex}
 #loadout span{width:100%;min-width:0;padding:8px 10px 10px;text-align:left;line-height:1.3}
@@ -88,6 +98,12 @@ fieldset small{flex-basis:100%;opacity:.85}
 #waves{top:22px;left:50%;transform:translateX(-50%);text-align:center;line-height:1.3}
 #wave{font-size:26px}
 #left{min-height:1.3em}
+#boss{display:none;top:108px;left:50%;transform:translateX(-50%);width:min(60vw,460px);text-align:center}
+#bossname{font-size:24px;color:#f5c518}
+#bossbg{height:12px;background:rgba(10,14,18,.6)}
+#bosshp{height:100%;background:#e03131;transition:width .15s}
+#bossvestbg{height:5px;margin-bottom:3px;background:rgba(10,14,18,.6)}
+#bossvest{height:100%;background:#4dabf7;transition:width .15s}
 #points{top:22px;left:28px;font-size:26px;font-variant-numeric:tabular-nums lining-nums}
 #points small{font-size:16px}
 #map{inset:20px 24px auto auto;width:160px;height:160px;border-radius:50%;border:3px solid rgba(20,32,43,.75)}
@@ -114,10 +130,12 @@ fieldset small{flex-basis:100%;opacity:.85}
 </head>
 <body>
 <div id="veil"></div>
+<div id="death"><b>KILLED</b><span id="deathkills"></span></div>
 <main id="menu">
   <h1 id="title">&nbsp;</h1>
   <p id="status" role="status">Loading … (run python start.py if nothing happens)</p>
   <section class="view" id="view-main">
+    <p id="tally" hidden><b id="tallyn"></b> <span id="tallyw"></span></p>
     <p id="result"></p>
     <nav>
       <button id="play" class="primary">Play</button>
@@ -134,6 +152,7 @@ fieldset small{flex-basis:100%;opacity:.85}
       <fieldset id="pick-primary"><legend>Main weapon</legend></fieldset>
       <fieldset id="pick-pistol"><legend>Pistol</legend></fieldset>
       <fieldset id="pick-grenade"><legend>Grenade</legend></fieldset>
+      <fieldset id="pick-avatar"><legend>Avatar (seen in third person, press V)</legend></fieldset>
     </form>
     <div class="row"><button id="start" class="primary">Start game</button><button class="back">Back</button></div>
   </section>
@@ -151,10 +170,11 @@ fieldset small{flex-basis:100%;opacity:.85}
       <div><dt>Q</dt><dd>Previous weapon</dd></div>
       <div><dt>R</dt><dd>Reload</dd></div>
       <div><dt>G</dt><dd>Throw grenade</dd></div>
-      <div><dt>Shift</dt><dd>Sprint</dd></div>
-      <div><dt>C</dt><dd>Crouch (hold)</dd></div>
+      <div><dt>Shift, or W twice</dt><dd>Sprint. After W twice you keep running until you press W again</dd></div>
+      <div><dt>C, or S twice</dt><dd>Crouch. Hold C, or tap S twice to stay down until you tap S twice again</dd></div>
       <div><dt>Shift, then C</dt><dd>Slide</dd></div>
       <div><dt>Space</dt><dd>Jump</dd></div>
+      <div><dt>V</dt><dd>Change view</dd></div>
       <div><dt>M</dt><dd>Sound on/off</dd></div>
       <div><dt>Esc</dt><dd>Pause</dd></div>
     </dl>
@@ -163,6 +183,7 @@ fieldset small{flex-basis:100%;opacity:.85}
     <p>Green crates refill ammo and grenades. Blue vests replace your armor. Heavy body armor protects even more.</p>
     <p>Medkits give full health. Adrenaline makes you run faster and power rounds do double damage, both for 15 seconds.</p>
     <p>On the map: green is ammo or grenades, blue is armor, white is a medkit, purple is a boost.</p>
+    <p>After every wave a boss comes: Dani, Lightskin, Omar and Abdi. Bosses are bigger, tougher and marked yellow on the map.</p>
     <p>Health returns when you avoid fire for four seconds. Enemy vests only cover the chest, so aim for the head.</p>
     <button class="back">Back</button>
   </section>
@@ -180,6 +201,12 @@ fieldset small{flex-basis:100%;opacity:.85}
         <label><input type="radio" name="quality" value="high"><span>High</span></label>
         <small>Choose a lower level if the game stutters.</small>
       </fieldset>
+      <fieldset><legend>View</legend>
+        <label><input type="radio" name="view" value="first"><span>First person</span></label>
+        <label><input type="radio" name="view" value="shoulder"><span>Over the shoulder</span></label>
+        <label><input type="radio" name="view" value="far"><span>Third person</span></label>
+        <small>You can also press V during the game.</small>
+      </fieldset>
       <label class="range">Volume <input type="range" name="volume" min="0" max="100" step="5"><output id="volumeOut"></output></label>
       <label class="range">Mouse speed <input type="range" name="sensitivity" min="20" max="250" step="5"><output id="sensitivityOut"></output></label>
     </form>
@@ -195,6 +222,7 @@ fieldset small{flex-basis:100%;opacity:.85}
   <div id="marker"><i style="--n:0"></i><i style="--n:1"></i><i style="--n:2"></i><i style="--n:3"></i></div>
   <div id="points"><span id="score">0</span> <small>points</small></div>
   <div id="waves"><div id="wave"></div><div id="left"></div></div>
+  <div id="boss"><div id="bossname"></div><div id="bossvestbg"><div id="bossvest"></div></div><div id="bossbg"><div id="bosshp"></div></div></div>
   <canvas id="map" width="160" height="160"></canvas>
   <ul id="feed"></ul>
   <div id="toast"></div>

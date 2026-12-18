@@ -12,15 +12,28 @@ export class Player {
     this.pos = new THREE.Vector3(); this.vel = new THREE.Vector3();
     this.yaw = 0; this.pitch = 0; this.grounded = true; this.bob = 0; this.eye = 0;
     this.low = 0; this.slow = 1; this.load = 1; this.sensitivity = 1; this.recover = 0; this.sprinting = false; this.noSprint = false;
-    this.slide = 0; this.slideWait = 0; this.slideDir = new THREE.Vector3(); this.held = 0; this.tilt = 0; this.rush = 0;
+    this.slide = 0; this.slideWait = 0; this.slideDir = new THREE.Vector3(); this.held = 0; this.tilt = 0; this.rush = 0; this.tapW = this.tapS = -1e9; this.dash = false; this.ducked = false;
     camera.rotation.order = 'YXZ';
     addEventListener('keydown', (e) => {
       if (!this.active || e.code === 'Escape' || /^F\d/.test(e.code)) return;
+      // W två gånger snabbt: spring framåt utan att hålla W, tills man trycker W (eller S) igen.
+      // S två gånger snabbt: huka utan att hålla något, tills man trycker S två gånger igen eller hoppar.
+      if (!e.repeat && e.code === 'KeyW') {
+        if (this.dash) { this.dash = false; this.tapW = -1e9; }
+        else { if (e.timeStamp - this.tapW < 300) this.dash = true; this.tapW = e.timeStamp; }
+      }
+      if (!e.repeat && e.code === 'KeyS') {
+        this.dash = false;
+        if (e.timeStamp - this.tapS < 300) { this.ducked = !this.ducked; this.tapS = -1e9; } else this.tapS = e.timeStamp;
+      }
+      if (e.code === 'Space') this.ducked = false;
       this.keys.add(e.code); e.preventDefault();
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
-    addEventListener('blur', () => this.keys.clear());
+    addEventListener('blur', () => this.release());
   }
+
+  release() { this.keys.clear(); this.dash = this.ducked = false; }   // släpp alla knappar, t.ex. vid paus
 
   look(dx, dy) {
     const k = 0.0021 * this.sensitivity * this.camera.fov / 72;            // långsammare när man siktar
@@ -30,7 +43,7 @@ export class Player {
 
   place(x, z, yaw = 0, pitch = 0) {
     this.pos.set(x, heightAt(x, z), z); this.vel.set(0, 0, 0);
-    this.yaw = yaw; this.pitch = pitch; this.eye = this.pos.y; this.low = 0; this.recover = 0; this.grounded = true; this.slide = this.slideWait = this.tilt = this.rush = 0; this.sync();
+    this.yaw = yaw; this.pitch = pitch; this.eye = this.pos.y; this.low = 0; this.recover = 0; this.grounded = true; this.slide = this.slideWait = this.tilt = this.rush = 0; this.dash = this.ducked = false; this.sync();
   }
 
   get sliding() { return this.slide > 0; }
@@ -49,8 +62,8 @@ export class Player {
 
   update(dt) {
     const k = (...c) => (c.some((x) => this.keys.has(x)) ? 1 : 0);
-    let fx = k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft'), fz = k('KeyS', 'ArrowDown') - k('KeyW', 'ArrowUp');
-    const l = Math.hypot(fx, fz) || 1, down = k('KeyC'), fast = Math.hypot(this.vel.x, this.vel.z) > RUN * this.load * 0.75;
+    let fx = k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft'), fz = k('KeyS', 'ArrowDown') - Math.max(k('KeyW', 'ArrowUp'), this.dash ? 1 : 0);
+    const l = Math.hypot(fx, fz) || 1, down = k('KeyC') || this.ducked, fast = Math.hypot(this.vel.x, this.vel.z) > RUN * this.load * 0.75;
     // C medan man springer ger en glidning. Håller man C när man landar glider man också.
     this.slideWait -= dt; if (!down) this.held = 0;
     if (down && !this.held && this.grounded && !this.sliding) { this.held = 1; if (fast && this.slideWait <= 0) this.startSlide(); }
@@ -60,7 +73,7 @@ export class Player {
       if (!this.sliding) { this.slide = 0; this.slideWait = SLIDE.wait; }
     }
     const crouch = down || this.sliding;
-    this.sprinting = !!k('ShiftLeft', 'ShiftRight') && fz < 0 && !crouch && !this.noSprint;
+    this.sprinting = (!!k('ShiftLeft', 'ShiftRight') || this.dash) && fz < 0 && !crouch && !this.noSprint;
     const speed = this.load * (this.sprinting ? RUN : WALK * this.slow * (crouch ? 0.5 : 1));
     const s = Math.sin(this.yaw), c = Math.cos(this.yaw), ease = 1 - Math.exp(-dt * (this.grounded ? 12 : 3));
     fx /= l; fz /= l;

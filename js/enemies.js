@@ -1,6 +1,6 @@
 // Fienderna: hur de ser ut, rör sig, tänker, skjuter och dör.
 import * as THREE from 'three';
-import { buildModels } from './parts.js';
+import { AVATAR_TINT, buildModels } from './parts.js';
 
 // armor = hur mycket skada västen tål, den skyddar bara bålen
 // range = avstånd de helst skjuter från, spread = hur mycket de missar, burst = skott per salva
@@ -9,6 +9,13 @@ export const TYPES = {
   soldier: { name: 'Soldier', hp: 100, armor: 30, speed: 3.5, range: 32, near: 13, burst: 3, gap: 0.14, rest: 2, damage: 6, spread: 0.038, react: 0.7, points: 120 },
   robot: { name: 'Robot', hp: 330, armor: 0, speed: 2.1, range: 26, near: 6, burst: 5, gap: 0.2, rest: 2.1, damage: 9, spread: 0.028, react: 0.8, points: 250 },
 };
+// Bossar: en kommer efter varje avklarad våg, i den här ordningen. model = vilken kropp de har.
+export const BOSSES = [
+  { name: 'Dani', model: 'swat', tint: 0xffc04a, hp: 650, armor: 160, speed: 5.4, range: 15, near: 4, burst: 6, gap: 0.08, rest: 1.1, damage: 5, spread: 0.05, react: 0.35, points: 1000, line: 'Fast and close. Keep your distance.' },
+  { name: 'Lightskin', model: 'soldier', tint: 0xd8e4ff, hp: 560, armor: 100, speed: 3.9, range: 48, near: 16, burst: 1, gap: 0.1, rest: 1.7, damage: 24, spread: 0.012, react: 0.9, points: 1100, line: 'Sniper. Stay in cover and move between shots.' },
+  { name: 'Omar', model: 'robot', tint: 0xff7a5c, hp: 1500, armor: 0, speed: 2.5, range: 30, near: 6, burst: 8, gap: 0.13, rest: 1.8, damage: 10, spread: 0.03, react: 0.6, points: 1300, line: 'Heavy robot. Aim for the head.' },
+  { name: 'Abdi', model: 'soldier', tint: 0x9cff8a, hp: 850, armor: 260, speed: 4.1, range: 28, near: 9, burst: 10, gap: 0.09, rest: 2.2, damage: 5, spread: 0.045, react: 0.55, points: 1400, line: 'Machine gunner with heavy armor.' },
+];
 const BOLT_SPEED = 30;
 const rnd = (a) => (Math.random() - 0.5) * 2 * a, gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) * 1.15;
 const angle = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; }, clamp = THREE.MathUtils.clamp;
@@ -19,6 +26,12 @@ function label(text) {
   const c = document.createElement('canvas'); c.width = 128; c.height = 40; const g = c.getContext('2d');
   g.fillStyle = '#15171b'; g.fillRect(0, 0, 128, 40); g.fillStyle = '#f2f2ee'; g.font = '700 34px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 64, 22);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return new THREE.MeshLambertMaterial({ map: t });
+}
+function nameTag(text) {                              // namnet ovanför bossens huvud
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64; const g = c.getContext('2d');
+  g.font = '700 40px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 8; g.strokeStyle = '#15171b'; g.strokeText(text, 128, 34); g.fillStyle = '#f5c518'; g.fillText(text, 128, 34);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthWrite: false })); s.scale.set(1.6, 0.4, 1); return s;
 }
 function shadowTexture() {
   const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'), r = g.createRadialGradient(32, 32, 4, 32, 32, 32);
@@ -46,8 +59,16 @@ export class Enemies {
     this.list = []; this.debris = [];
   }
 
-  spawn(type, x, z) {
-    const M = this.models[type], T = TYPES[type], mat = this.mat[type], root = new THREE.Group(), hips = new THREE.Group(), meshes = [];
+  spawn(type, x, z, boss = null) {
+    const e = this.make(boss?.model ?? type, x, z, boss);
+    this.scene.add(e.root, e.shadow); this.list.push(e); this.pose(e, 0);
+    return e;
+  }
+
+  // Bygger en kropp. Används för fienderna, bossarna och spelarens egen kropp i tredjeperson.
+  make(type, x, z, boss = null, tint = null) {
+    const M = this.models[type], T = boss ?? TYPES[type] ?? TYPES.soldier, root = new THREE.Group(), hips = new THREE.Group(), meshes = [];
+    const color = boss?.tint ?? tint, base = this.mat[type] ?? this.mat.swat, mat = color ? base.clone() : base; if (color) mat.color.set(color);
     root.rotation.order = 'YXZ'; root.add(hips);
     const mesh = (k, parent, px = 0, py = 0) => {
       const m = new THREE.Mesh(M[k], mat); m.position.set(px, py, 0); m.userData.part = k; parent.add(m); meshes.push(m);
@@ -56,16 +77,31 @@ export class Enemies {
     };
     const torso = mesh('torso', hips), head = mesh('head', torso, 0, M.neck), aim = mesh('aim', torso, 0, M.shoulder);
     const legs = [-1, 1].map((s) => { const t = mesh('thigh', hips, s * M.hip); return { t, s: mesh('shin', t, 0, -M.leg) }; });
-    if (M.label) for (const s of [1, -1]) { const l = new THREE.Mesh(this.labelGeo, this.label); l.position.set(0, 0.42, s * 0.153); if (s < 0) l.rotation.y = Math.PI; torso.add(l); }
+    if (M.label && !boss && !tint) for (const s of [1, -1]) { const l = new THREE.Mesh(this.labelGeo, this.label); l.position.set(0, 0.42, s * 0.153); if (s < 0) l.rotation.y = Math.PI; torso.add(l); }
     const shadow = new THREE.Mesh(this.shadowGeo, this.shadowMat);
     const e = {
       type, T, M, root, hips, torso, head, aim, legs, meshes, shadow, hp: T.hp, armor: T.armor, pos: new THREE.Vector3(x, 0, z), vel: new THREE.Vector3(), yaw: 0, pitch: 0,
       phase: Math.random() * 6, crouch: 0, wantCrouch: false, see: false, seen: 0, look: Math.random() * 0.2, rest: 0.5 + Math.random(), burst: 0, gap: 0, strafe: Math.random() < 0.5 ? -1 : 1, plan: 0, hurt: 0, dead: 0, speedFactor: 0.9 + Math.random() * 0.25,
-      seed: Math.random() * 100, time: 0, spin: 0, fwd: 0, side: 0, lx: 0, lz: 0, vx: 0, vz: 0, low: 1, hipY: M.leg * 2, dodge: 0, goal: null, goalTime: 0,
+      seed: Math.random() * 100, time: 0, spin: 0, fwd: 0, side: 0, lx: 0, lz: 0, vx: 0, vz: 0, low: 1, hipY: M.leg * 2, dodge: 0, goal: null, goalTime: 0, boss,
     };
+    if (boss) { root.scale.setScalar(1.3); shadow.scale.setScalar(1.4); e.tag = nameTag(boss.name); e.tag.position.y = M.leg * 2 + M.neck + 0.5; root.add(e.tag); }
     e.pos.y = this.world.floor({ x, y: 20, z }); e.pos.y = Math.min(e.pos.y, 20);
-    this.scene.add(root, shadow); this.list.push(e); this.pose(e, 0);
     return e;
+  }
+
+  // Bilder av avatarerna till menyn, som { id: canvas }.
+  pictures(renderer, ids, w = 180, h = 220) {
+    const scene = new THREE.Scene(), out = {}, light = new THREE.DirectionalLight(0xffffff, 3), box = new THREE.Box3(), size = new THREE.Vector3(), mid = new THREE.Vector3();
+    light.position.set(2, 4, 5); scene.add(light, new THREE.HemisphereLight(0xffffff, 0x8d99a3, 2.2));
+    renderer.setPixelRatio(1); renderer.setSize(w, h); renderer.setClearColor(0x2a3944);
+    for (const id of ids) {
+      const e = this.make(id, 0, 0, null, AVATAR_TINT[id]); e.pos.set(0, 0, 0); e.yaw = 0.5; e.see = true; e.low = 0.4; this.pose(e, 0);
+      e.root.updateMatrixWorld(true); box.setFromObject(e.root).getSize(size); box.getCenter(mid);
+      const k = size.y * 0.56, cam = new THREE.OrthographicCamera(-k * w / h, k * w / h, k, -k, 0.1, 30); cam.position.set(mid.x, mid.y + 0.4, mid.z + 6); cam.lookAt(mid);
+      scene.add(e.root); renderer.clear(); renderer.render(scene, cam); scene.remove(e.root);
+      const c = out[id] = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(renderer.domElement, 0, 0, w, h);
+    }
+    return out;
   }
 
   // Träffar kulan en fiende före avståndet max?
@@ -89,12 +125,12 @@ export class Enemies {
     const f = Math.sin(e.yaw) * dir.x + Math.cos(e.yaw) * dir.z, q = Math.cos(e.yaw) * dir.x - Math.sin(e.yaw) * dir.z, hit = Math.min(4.5, 1.5 + amount * 0.05) * FLEX[e.type];
     e.vx += f * hit; e.vz -= q * hit;                  // kroppen rycker till åt det håll kulan går
     if (e.type !== 'robot' && e.hp > 0) {              // kasta sig åt sidan, eller spring i skydd om det är illa
-      if (e.hp < e.T.hp * 0.5 && !e.goal && Math.random() < 0.5) e.flee = true;
+      if (e.hp < e.T.hp * 0.5 && !e.goal && !e.boss && Math.random() < 0.5) e.flee = true;
       else if (e.dodge < -0.9 && Math.random() < 0.6) { e.dodge = 0.42; e.strafe = Math.random() < 0.5 ? -1 : 1; e.wantCrouch = false; }
       else if (e.type === 'soldier' && Math.random() < 0.4) e.wantCrouch = true;
     }
     if (e.hp > 0) return { dead: false, armor };
-    e.burst = 0; e.dead = 0.001; e.fall = Math.sin(e.yaw) * dir.x + Math.cos(e.yaw) * dir.z > 0 ? 1 : -1; e.lean = rnd(0.5);
+    e.burst = 0; e.dead = 0.001; if (e.tag) e.tag.visible = false; e.fall = Math.sin(e.yaw) * dir.x + Math.cos(e.yaw) * dir.z > 0 ? 1 : -1; e.lean = rnd(0.5);
     if (e.type === 'robot') this.explode(e, dir);
     return { dead: true, armor };
   }
@@ -180,15 +216,15 @@ export class Enemies {
       const face = e.see || dist < 5 ? Math.atan2(dx, dz) : moved > 0.2 * dt ? Math.atan2(e.vel.x, e.vel.z) : e.yaw;
       const off = angle(e.yaw, face), most = e.type === 'robot' ? 3 : 8;               // mjuk start och mjukt stopp i svängen
       e.spin = clamp(e.spin + (off * 80 - e.spin * 16) * dt, -most, most); e.yaw += e.spin * dt; e.off = off;
-      const aimAt = e.see ? Math.atan2(chest.y - (e.pos.y + e.M.shoulder + e.hipY), dist) : 0; e.pitch += (aimAt - e.pitch) * Math.min(1, dt * 9);
+      const aimAt = e.see ? Math.atan2(chest.y - (e.pos.y + (e.M.shoulder + e.hipY) * e.root.scale.y), dist) : 0; e.pitch += (aimAt - e.pitch) * Math.min(1, dt * 9);
       const facing = Math.cos(e.yaw - Math.atan2(dx, dz)) > 0.96;
 
       // Skjut i salvor, men låt aldrig för många skjuta samtidigt.
       e.rest -= dt;
-      if (e.burst <= 0 && ready && e.dodge <= 0 && facing && e.seen > T.react && e.rest <= 0 && shooters < this.maxShooters) { e.burst = T.burst; e.gap = 0; shooters++; }
+      if (e.burst <= 0 && ready && e.dodge <= 0 && facing && e.seen > T.react && e.rest <= 0 && (shooters < this.maxShooters || e.boss)) { e.burst = T.burst; e.gap = 0; shooters++; }
       if (e.burst > 0 && (e.gap -= dt) <= 0) {
         if (!ready) e.burst = 0; else { this.shoot(e, player, target, hit); e.burst--; e.gap = T.gap; e.recoil = 1; }
-        if (e.burst <= 0) { e.rest = T.rest * (0.75 + Math.random() * 0.6); if (e.type !== 'robot') { if (Math.random() < 0.35) e.flee = true; else if (Math.random() < 0.3) { e.dodge = 0.35; e.strafe = Math.random() < 0.5 ? -1 : 1; } } }
+        if (e.burst <= 0) { e.rest = T.rest * (0.75 + Math.random() * 0.6); if (e.type !== 'robot') { if (Math.random() < (e.boss ? 0 : 0.35)) e.flee = true; else if (Math.random() < 0.3) { e.dodge = 0.35; e.strafe = Math.random() < 0.5 ? -1 : 1; } } }
       }
       const real = Math.min(1, moved / dt / (Math.hypot(e.vel.x, e.vel.z) || 1)) || 0;                       // gå inte på stället mot en vägg
       e.phase += moved * (e.type === 'robot' ? 3.2 : 4.4 - Math.min(1, moved / dt / 4.5 || 0) * 1.5); e.real = real;
@@ -201,7 +237,7 @@ export class Enemies {
   // Hela kroppen följer med: benen går åt det håll man rör sig, överkroppen lutar in i farten och fjädrar,
   // huvudet hålls stilla och vapnet pekar mot målet.
   pose(e, dt) {
-    const { M } = e, f = (k) => 1 - Math.exp(-dt * k), q = FLEX[e.type], s = Math.sin(e.yaw), co = Math.cos(e.yaw), t = e.time, calm = e.see ? 0 : 1;
+    const { M } = e, f = (k) => 1 - Math.exp(-dt * k), q = FLEX[e.type] ?? 1, s = Math.sin(e.yaw), co = Math.cos(e.yaw), t = e.time, calm = e.see ? 0 : 1;
     const vx = e.vel.x * (e.real ?? 0), vz = e.vel.z * (e.real ?? 0), oldF = e.fwd, oldS = e.side;
     e.fwd += (vx * s + vz * co - e.fwd) * f(11); e.side += (vx * co - vz * s - e.side) * f(11);
     e.crouch += ((e.wantCrouch ? 1 : 0) - e.crouch) * f(8); e.recoil = Math.max(0, (e.recoil ?? 0) - dt * 9); e.low += (calm - e.low) * f(6);

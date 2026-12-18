@@ -2,11 +2,12 @@
 // Lägen: 'start' (kameran åker runt i staden), 'playing', 'paused' och 'over'.
 import { ID, SITE, SITES, chooseCity } from './site.js';
 import { CHOICES, LOADOUT } from './arsenal.js';
+import { AVATARS } from './parts.js';
 
 const $ = (id) => document.getElementById(id);
 const KEY = 'gamlastan.settings', RELOCK = 1300;       // webbläsaren vägrar låsa musen igen direkt efter Esc
-const DEFAULTS = { ...LOADOUT, difficulty: 'normal', quality: 'high', volume: 70, sensitivity: 100 };
-const OPTIONS = { difficulty: ['easy', 'normal', 'hard'], quality: ['low', 'medium', 'high'], ...Object.fromEntries(Object.entries(CHOICES).map(([k, list]) => [k, list.map((d) => d.id)])) };
+const DEFAULTS = { ...LOADOUT, avatar: 'soldier', difficulty: 'normal', quality: 'high', view: 'first', volume: 70, sensitivity: 100 };
+const OPTIONS = { difficulty: ['easy', 'normal', 'hard'], quality: ['low', 'medium', 'high'], view: ['first', 'shoulder', 'far'], avatar: AVATARS.map((a) => a.id), ...Object.fromEntries(Object.entries(CHOICES).map(([k, list]) => [k, list.map((d) => d.id)])) };
 const stats = (d) => (d.smoke ? `${d.max} grenades, lasts ${d.smoke} s` : d.fuse ? `${d.max} grenades, ${d.radius} m blast` : `${d.pellets ? `${d.pellets}×` : ''}${d.damage} damage, ${d.mag} ${d.mag === 1 ? 'shot' : 'shots'}`);
 
 // Kameraåkningar bakom startmenyn: [från x, y, z, vridning, lutning], [till ...], vinklar i grader
@@ -53,14 +54,19 @@ export class Menu {
     for (const f of forms) { f.oninput = changed; f.onsubmit = (e) => e.preventDefault(); }
 
     document.addEventListener('pointerlockchange', () => this.lockChanged());
-    game.onDeath = () => { player.active = false; this.set('over'); document.exitPointerLock(); };
+    game.onView = (v) => { this.settings.view = v; field('view').value = v; changed(); };
+    // När man dör: först en stor KILLED-skylt med antal kills, sedan menyn.
+    game.onDeath = () => {
+      player.active = false; $('deathkills').textContent = `${game.kills} ${game.kills === 1 ? 'kill' : 'kills'}`; document.body.classList.add('dead');
+      this.dying = setTimeout(() => { this.set('over'); document.exitPointerLock(); }, 2600);
+    };
     this.apply(); this.set('start');
   }
 
   cards(pictures) {                                    // ett kort per vapen och granat
-    for (const [slot, list] of Object.entries(CHOICES)) for (const d of list) {
+    for (const [slot, list] of Object.entries({ ...CHOICES, avatar: AVATARS })) for (const d of list) {
       const l = document.createElement('label'), i = document.createElement('input'), s = document.createElement('span'), n = document.createElement('b'), t = document.createElement('small'), u = document.createElement('small');
-      i.type = 'radio'; i.name = slot; i.value = d.id; n.textContent = d.name; t.textContent = d.text; u.textContent = stats(d);
+      i.type = 'radio'; i.name = slot; i.value = d.id; n.textContent = d.name; t.textContent = d.text; u.textContent = slot === 'avatar' ? '' : stats(d);
       s.append(pictures[d.id], n, t, u); l.append(i, s); $(`pick-${slot}`).append(l);
     }
   }
@@ -68,7 +74,7 @@ export class Menu {
   apply() {
     const s = this.settings;
     for (const k of Object.keys(CHOICES)) this.game.loadout[k] = s[k];
-    this.game.difficulty = s.difficulty; this.player.sensitivity = s.sensitivity / 100; this.game.sound.setVolume(s.volume / 100);
+    this.game.difficulty = s.difficulty; this.game.view = s.view; this.game.setAvatar(s.avatar); this.player.sensitivity = s.sensitivity / 100; this.game.sound.setVolume(s.volume / 100);
     $('volumeOut').textContent = `${s.volume}%`; $('sensitivityOut').textContent = `${s.sensitivity}%`;
     if (this.quality !== s.quality) { this.quality = s.quality; this.setQuality(s.quality); }
   }
@@ -85,21 +91,22 @@ export class Menu {
 
   lockChanged() {
     const on = document.pointerLockElement === this.canvas, { game, player } = this;
-    player.keys.clear(); game.mouse.fire = game.mouse.aim = game.mouse.click = false;
+    player.release(); game.mouse.fire = game.mouse.aim = game.mouse.click = false;
     if (on) {
       game.sound.unlock();
       if (this.fresh || !game.started || game.over) game.reset();
       this.fresh = false; player.active = true; this.set('playing');
     } else {
       this.unlockedAt = performance.now(); player.active = false;
-      if (this.state === 'playing') this.set('paused');
+      if (this.state === 'playing') this.set(game.over ? 'over' : 'paused');
     }
   }
 
   set(state) {
-    const { game } = this; this.state = state; this.time = 0;
+    const { game } = this; this.state = state; this.time = 0; clearTimeout(this.dying); document.body.classList.remove('dead');
     document.body.classList.toggle('playing', state === 'playing'); document.body.dataset.state = state;
-    $('title').textContent = { paused: 'Paused', over: 'Game over' }[state] ?? SITE.name;
+    $('title').textContent = { paused: 'Paused', over: 'Killed' }[state] ?? SITE.name; $('title').classList.toggle('killed', state === 'over');
+    $('tally').hidden = state !== 'over'; $('tallyn').textContent = game.kills; $('tallyw').textContent = game.kills === 1 ? 'kill' : 'kills';
     $('play').textContent = { paused: 'Resume', over: 'Play again' }[state] ?? 'Play';
     $('restart').hidden = state !== 'paused'; $('quit').hidden = state === 'start'; $('toCities').hidden = $('toLoadout').hidden = state === 'paused'; $('veil').style.opacity = 0;
     $('result').textContent = state === 'over' ? `Wave ${game.wave}, ${game.kills} ${game.kills === 1 ? 'enemy' : 'enemies'} down, ${game.score} points. ${game.record ? 'New best score!' : `Best score: ${game.best}.`}`

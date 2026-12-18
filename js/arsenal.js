@@ -142,6 +142,9 @@ export const ARSENAL = [
   },
 ];
 
+// Alla vapen utom raketgeväret laddar om 40 % snabbare.
+for (const d of ARSENAL) if (d.reload && !d.rocket) d.reload = Math.round(d.reload * 60) / 100;
+
 export const GRENADES = [
   {
     id: 'frag', name: 'Frag grenade', text: 'Bounces, then a big blast', max: 4, damage: 260, radius: 7.5, fuse: 2.3,

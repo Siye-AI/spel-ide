@@ -3,11 +3,11 @@ import * as THREE from 'three';
 import { BOUNDS, ID, SITE, heightAt, placeAt } from './site.js';
 import { World, Nav } from './world.js';
 import { Effects } from './effects.js';
-import { Enemies } from './enemies.js';
+import { BOSSES, Enemies } from './enemies.js';
 import { Weapon } from './weapon.js';
 import { ARSENAL, GRENADES, LOADOUT } from './arsenal.js';
 import { Explosives } from './explosives.js';
-import { Part } from './parts.js';
+import { AVATAR_TINT, Part } from './parts.js';
 import { Pickups } from './pickups.js';
 
 const $ = (id) => document.getElementById(id);
@@ -16,6 +16,10 @@ const DAMAGE = { head: 2.6, torso: 1, aim: 0.8, thigh: 0.7, shin: 0.6 };
 const DIFFICULTY = { easy: { hurt: 0.55, shooters: -1, points: 0.5 }, normal: { hurt: 1, shooters: 0, points: 1 }, hard: { hurt: 1.45, shooters: 1, points: 1.5 } };
 const { crates: CRATES, vests: VESTS, spawn: SPAWN } = SITE, BEST = ID === 'stockholm' ? 'gamlastan.best' : `gamlastan.best.${ID}`;   // ett rekord per stad
 const FOV = 72, ARMOR = 100;
+const angle = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
+// Kameralägen. back = hur långt bakom, side = åt höger, up = uppåt, räknat från ögonen.
+export const VIEWS = { first: null, shoulder: { back: 2.2, side: 0.8, up: 0.22 }, far: { back: 4.2, side: 0.3, up: 0.8 } };
+const VIEW_NAMES = { first: 'First person', shoulder: 'Over the shoulder', far: 'Third person' };
 
 export class Game {
   constructor({ scene, camera, player, solids, meshes, sun, sound }) {
@@ -34,6 +38,46 @@ export class Game {
     this.pickups = new Pickups(scene, this.nav, this.world);
     this.vests = [...VESTS, ...this.pickups.vests].map(([x, z]) => this.vest(x, z));
     try { this.best = +localStorage.getItem(BEST) || 0; } catch { this.best = 0; }
+    this.view = 'first'; this.eye = new THREE.Vector3(); this.pivot = new THREE.Vector3(); this.shot = new THREE.Vector3();
+    this.setAvatar('soldier');
+  }
+
+  // Spelarens kropp i tredjeperson. Byts när man väljer en annan avatar i menyn.
+  setAvatar(id) {
+    if (this.me?.avatar === id) return;
+    const old = this.me, type = this.enemies.models[id] ? id : 'soldier';
+    if (old) this.scene.remove(old.root, old.shadow);
+    this.me = this.enemies.make(type, 0, 0, null, AVATAR_TINT[type]); this.me.avatar = id; this.me.see = true; this.me.root.visible = this.me.shadow.visible = false;
+    if (old) { this.me.pos.copy(old.pos); this.me.yaw = old.yaw; }
+    this.scene.add(this.me.root, this.me.shadow);
+  }
+
+  // Byt kameraläge med V. Sparas av menyn.
+  cycleView() {
+    const k = Object.keys(VIEWS); this.view = k[(k.indexOf(this.view) + 1) % k.length];
+    this.toast(VIEW_NAMES[this.view], 'Press V to change view', 1.2); this.onView?.(this.view);
+  }
+
+  // Var kameran ska stå. I tredjeperson flyttas den bakåt, men aldrig in i en vägg.
+  // Kulorna går från pivot, så de träffar exakt där siktet är mitt på skärmen.
+  placeView() {
+    const { camera: c, player: p, weapon: w } = this, v = VIEWS[this.view], show = !!v && p.active && !w.scoped;
+    this.me.root.visible = this.me.shadow.visible = show; this.eye.copy(c.position); this.pivot.copy(c.position); this.third = show;
+    if (!show) return;
+    c.updateMatrixWorld(); const k = 1 - w.ads * 0.5, right = new THREE.Vector3().setFromMatrixColumn(c.matrixWorld, 0), back = new THREE.Vector3().setFromMatrixColumn(c.matrixWorld, 2);
+    const side = Math.min(v.side * k, this.world.solidDistance(this.eye, right, v.side + 0.3) - 0.3), up = Math.min(v.up * k, this.world.solidDistance(this.eye, new THREE.Vector3(0, 1, 0), v.up + 0.3) - 0.3);
+    this.pivot.copy(this.eye).addScaledVector(right, Math.max(0, side)).y += Math.max(0, up);
+    const room = this.world.solidDistance(this.pivot, back, v.back * k + 0.35) - 0.35;
+    c.position.copy(this.pivot).addScaledVector(back, Math.max(0.2, Math.min(v.back * k, room)));
+  }
+  restoreView() { this.camera.position.copy(this.eye); }
+
+  // Spelarens kropp rör sig som fienderna.
+  moveMe(dt) {
+    const { me: e, player: p } = this, yaw = p.yaw + Math.PI, moved = Math.hypot(p.pos.x - e.pos.x, p.pos.z - e.pos.z);
+    e.spin = dt ? angle(e.yaw, yaw) / dt : 0; e.yaw = yaw; e.pitch = p.pitch; e.off = 0; e.time += dt; e.wantCrouch = p.low > 0.45;
+    e.vel.copy(p.vel); e.real = 1; if (moved < 2) e.phase += moved * 4; e.pos.copy(p.pos);
+    this.enemies.pose(e, dt);
   }
 
   crate(x, z) {                                        // grön ammunitionslåda
@@ -53,7 +97,7 @@ export class Game {
   }
 
   reset() {
-    this.enemies.clear(); this.explosives.clear(); this.fx.clearSmoke(); this.pickups.reset(); this.weapon.reset(this.loadout); this.player.place(...SPAWN);
+    this.enemies.clear(); this.bossFor = 0; this.explosives.clear(); this.fx.clearSmoke(); this.pickups.reset(); this.weapon.reset(this.loadout); this.player.place(...SPAWN);
     this.nade = GRENADES.find((d) => d.id === this.loadout.grenade); this.slotShown = null;
     $('slots').innerHTML = this.weapon.slots.map((k, i) => `<li><b>${i + 1}</b> ${ARSENAL[k].name}</li>`).join('') + `<li><b>G</b> ${this.nade.name}</li>`;
     this.diff = DIFFICULTY[this.difficulty];
@@ -78,6 +122,17 @@ export class Game {
     this.toast(`Wave ${w}`, ['SWAT team moving in', 'Soldiers incoming', 'Robots incoming. Aim for the head.'][w - 1] ?? `${q.length} enemies incoming`, 3.2);
   }
 
+  // Efter varje våg kommer en boss: Dani, Lightskin, Omar och Abdi, sedan samma igen men starkare.
+  spawnBoss() {
+    const n = this.wave - 1, base = BOSSES[n % BOSSES.length], up = 1 + 0.4 * Math.floor(n / BOSSES.length);
+    const def = { ...base, hp: Math.round(base.hp * up), armor: Math.round(base.armor * up), points: Math.round(base.points * up) };
+    const eye = this.camera.position, v = new THREE.Vector3(), hidden = (x, z) => !this.world.clear(v.set(x, heightAt(x, z) + 1.6, z), eye);
+    const s = this.nav.spot(30, 70, hidden) ?? this.nav.spot(25, 120, () => true);
+    if (!s) return false;
+    this.enemies.spawn(def.model, ...s, def); this.sound.play('wave'); this.toast(`Boss: ${def.name}`, def.line, 3.5);
+    return true;
+  }
+
   spawnEnemy() {
     const eye = this.camera.position, v = new THREE.Vector3(), hidden = (x, z) => !this.world.clear(v.set(x, heightAt(x, z) + 1.6, z), eye);
     const s = this.nav.spot(32, 75, hidden) ?? this.nav.spot(25, 120, () => true);
@@ -87,9 +142,10 @@ export class Game {
   fire() {
     const { camera, weapon: w, player } = this, { def } = w, speed = player.pace, s = w.spread(speed);
     camera.updateMatrixWorld();
-    const o = camera.position.clone(), hits = new Map(), k = 1 - w.ads * 0.45;
+    const o = (this.third ? this.pivot : camera.position).clone(), hits = new Map(), k = 1 - w.ads * 0.45;
     const aim = () => { const a = Math.random() * 6.283, r = Math.sqrt(Math.random()) * s; return new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, -1).normalize().transformDirection(camera.matrixWorld); };
-    const muzzle = new THREE.Vector3(w.ads > 0.5 ? 0 : 0.13, -0.12, -0.8).applyMatrix4(camera.matrixWorld);
+    const me = this.me, muzzle = this.third ? (me.root.updateMatrixWorld(true), me.aim.localToWorld(new THREE.Vector3(...me.M.muzzle))) : new THREE.Vector3(w.ads > 0.5 ? 0 : 0.13, -0.12, -0.8).applyMatrix4(camera.matrixWorld);
+    me.recoil = 1;
     this.sound.play(def.melee ? 'knife' : def.sound);
 
     if (def.melee) this.stab(o, aim(), def);
@@ -111,7 +167,7 @@ export class Game {
       }
       const side = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0), d = aim();      // tomhylsan ut åt höger
       const big = def.pellets || def.pierce ? 1.8 : 1;
-      this.fx.addBit(o.clone().addScaledVector(side, 0.16).add(new THREE.Vector3(0, -0.14, 0)).addScaledVector(d, 0.65), side.multiplyScalar(1.8 + Math.random()).add(new THREE.Vector3(0, 1.8, 0)), 0.008 * big, def.pellets ? 0xb03024 : 0xd9a53a, 1.6, 2.6);
+      if (!this.third) this.fx.addBit(o.clone().addScaledVector(side, 0.16).add(new THREE.Vector3(0, -0.14, 0)).addScaledVector(d, 0.65), side.multiplyScalar(1.8 + Math.random()).add(new THREE.Vector3(0, 1.8, 0)), 0.008 * big, def.pellets ? 0xb03024 : 0xd9a53a, 1.6, 2.6);
     }
     player.recoil(def.kick * k, (Math.random() - 0.45) * def.kick * 0.7 * k);
   }
@@ -139,8 +195,8 @@ export class Game {
     m.className = kind; m.style.opacity = 1; this.markerTime = kind === 'kill' ? 0.35 : 0.16;
   }
   award(e, note, bonus) {
-    const p = Math.round((e.T.points + bonus) * this.diff.points); this.score += p; this.kills++;
-    const li = document.createElement('li'); li.textContent = `${e.T.name}${note} +${p}`; $('feed').prepend(li); while ($('feed').children.length > 4) $('feed').lastChild.remove(); setTimeout(() => li.remove(), 3500);
+    const p = Math.round((e.T.points + bonus) * this.diff.points); this.score += p; this.kills++; if (e.boss) this.bossDown = e.boss.name;
+    const li = document.createElement('li'); li.textContent = `${e.boss ? `Boss ${e.boss.name}` : e.T.name}${note} +${p}`; $('feed').prepend(li); while ($('feed').children.length > 4) $('feed').lastChild.remove(); setTimeout(() => li.remove(), 3500);
   }
 
   // Explosion: skadar alla i närheten som inte står bakom något. Även dig själv.
@@ -195,13 +251,14 @@ export class Game {
     const n = /^Digit([1-9])$/.exec(code)?.[1]; if (n && n <= this.weapon.slots.length) this.pickWeapon(this.weapon.slots[n - 1]);
     if (code === 'KeyQ') this.pickWeapon(this.weapon.last);
     if (code === 'KeyG') this.throwGrenade();
+    if (code === 'KeyV') this.cycleView();
     if (code === 'KeyM') this.toast(this.sound.toggle() ? 'Sound off' : 'Sound on', '', 1);
   }
 
   update(dt) {
     const { player, weapon: w, mouse: m } = this; this.time += dt;
     player.slow = w.ads > 0.4 ? 0.55 : 1; player.load = w.def.move * this.pickups.factor('speed'); this.throwWait -= dt; player.noSprint = m.aim || m.fire || w.reload > 0;
-    player.update(dt);
+    player.update(dt); this.moveMe(dt);
     const speed = player.pace;
     if (player.grounded && player.bob - this.stepAt > Math.PI * 1.15) { this.stepAt = player.bob; this.sound.play('step'); }
 
@@ -218,7 +275,8 @@ export class Game {
 
     if (this.pause > 0) { if ((this.pause -= dt) <= 0) this.nextWave(); }
     else if (this.queue.length) { if ((this.spawnTimer -= dt) <= 0 && this.enemies.alive < Math.min(4 + this.wave, 9)) { this.spawnTimer = 0.7; this.spawnEnemy(); } }
-    else if (!this.enemies.alive) { this.pause = 6; const bonus = this.wave * 50 * this.diff.points; this.score += bonus; this.toast('Wave cleared', `+${bonus} points. Reload and restock.`, 3.5); }
+    else if (!this.enemies.alive && this.bossFor !== this.wave) { this.bossFor = this.wave; this.spawnBoss(); }
+    else if (!this.enemies.alive) { this.pause = 6; const bonus = this.wave * 50 * this.diff.points; this.score += bonus; this.toast(this.bossDown ? `${this.bossDown} is down` : 'Wave cleared', `+${bonus} points. Reload and restock.`, 3.5); this.bossDown = null; }
 
     this.pickups.update(dt, this);
     for (const c of this.crates) {
@@ -245,6 +303,8 @@ export class Game {
     if (this.slotShown !== w.next) { this.slotShown = w.next; [...$('slots').children].forEach((li, i) => li.classList.toggle('on', w.slots[i] === w.next)); } this.set('score', this.score); this.set('place', placeAt(this.player.pos.x, this.player.pos.z));
     this.set('boost', this.pickups.status);
     this.set('wave', this.wave ? `Wave ${this.wave}` : 'Get ready'); this.set('left', this.pause > 0 ? '' : left === 1 ? '1 enemy left' : `${left} enemies left`);
+    const boss = this.enemies.list.find((e) => e.boss && e.hp > 0); $('boss').style.display = boss ? 'block' : 'none';
+    if (boss) { this.set('bossname', boss.boss.name); $('bosshp').style.width = `${Math.max(0, boss.hp / boss.T.hp) * 100}%`; $('bossvest').style.width = `${boss.T.armor ? boss.armor / boss.T.armor * 100 : 0}%`; }
     $('ammo').classList.toggle('low', w.ammo <= w.def.mag / 4); $('bar').style.width = `${this.health}%`; $('bar').classList.toggle('low', this.health < 35); $('reload').style.opacity = w.reload > 0 ? 1 : 0;
     $('hurt').style.opacity = Math.max(0, 1 - this.sinceHurt * 2.5) * 0.6 + Math.max(0, 0.5 - this.health / 100);
     const fade = (id, key, over) => { if (this[key] > 0) { this[key] -= dt; $(id).style.opacity = Math.min(1, Math.max(0, this[key] / over)); } };
@@ -267,7 +327,7 @@ export class Game {
     for (const k of this.crates) if (k.wait <= 0) dot(k.x, k.z, '#2f9e44', 2.2, this.weapon.low);
     for (const k of this.vests) if (k.wait <= 0) dot(k.x, k.z, '#1c7ed6', 2.2, this.armor < 25);
     for (const i of this.pickups.items) if (i.wait <= 0) dot(i.x, i.z, i.k.dot, i.id === 'heavy' ? 2.8 : 2, i.k.urgent?.(this));
-    for (const e of this.enemies.list) if (e.hp > 0) dot(e.pos.x, e.pos.z, e.type === 'robot' ? '#e8590c' : '#d6182b', e.type === 'robot' ? 2.8 : 2.1, true);
+    for (const e of this.enemies.list) if (e.hp > 0) dot(e.pos.x, e.pos.z, e.boss ? '#f5c518' : e.type === 'robot' ? '#e8590c' : '#d6182b', e.boss ? 3.6 : e.type === 'robot' ? 2.8 : 2.1, true);
     g.restore(); g.fillStyle = '#f5c518'; g.beginPath(); g.moveTo(R, R - 8); g.lineTo(R + 6, R + 6); g.lineTo(R, R + 3); g.lineTo(R - 6, R + 6); g.fill();
   }
 }

@@ -6,9 +6,10 @@ import { Player } from './player.js';
 import { Game } from './game.js';
 import { Sound } from './sound.js';
 import { Menu } from './menu.js';
+import { AVATARS } from './parts.js';
 import { placeCover } from './cover.js';
 import { bakeShade, shaded } from './shade.js';
-import { AutoResolution, cheapShadows, hideFar, setRelief, withoutBack } from './quality.js';
+import { AutoResolution, cheapShadows, hideFar, screenRate, setRelief, withoutBack } from './quality.js';
 
 const $ = (id) => document.getElementById(id);
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(72, 1, 0.08, 1100);
@@ -20,8 +21,8 @@ function resize() {
   for (const c of [camera, game?.weapon.camera]) if (c) { c.aspect = innerWidth / innerHeight; c.updateProjectionMatrix(); }
 }
 function render() {                                    // staden först, sedan vapnet ovanpå
-  renderer.clear(); renderer.render(scene, camera);
-  if (!player.active) return;
+  renderer.clear(); game?.placeView(); renderer.render(scene, camera); game?.restoreView();
+  if (!player.active || game.third) return;
   const w = game.weapon; w.camera.quaternion.copy(camera.quaternion);
   renderer.clearDepth(); renderer.render(w.scene, w.camera);
 }
@@ -187,7 +188,7 @@ async function build() {
   player = new Player(camera);
   game = new Game({ scene, camera, player, solids: B.solids, meshes, sun, sound: new Sound(camera) });
   player.place(...SITE.spawn); renderer.autoClear = false;
-  const pictures = game.weapon.pictures(renderer); resize();
+  const pictures = { ...game.weapon.pictures(renderer), ...game.enemies.pictures(renderer, AVATARS.map((a) => a.id)) }; resize();
   const q = new URLSearchParams(location.search).get('kamera');       // ?kamera=x,z,grader,lutning,höjd visar en viss plats
   if (q) {
     const [x, z, yaw = 0, pitch = 0, y] = q.split(',').map(Number);
@@ -224,8 +225,9 @@ function loop() {
   render();
 }
 
-build().then(() => {
-  const setQuality = (q) => { auto.setMax(Math.min(devicePixelRatio, QUALITY[q]), `gamlastan.resolution.${ID}.${q}`); setRelief(scene, q !== 'low'); };
+build().then(async () => {
+  if (!document.hidden) auto.setScreen(await screenRate());
+  const setQuality = (q) => { auto.setMax(Math.min(devicePixelRatio, QUALITY[q]), `gamlastan.sharpness.${ID}.${q}`); setRelief(scene, q !== 'low'); };
   setQuality('high');
   if (!document.body.classList.contains('look')) menu = window.spel.menu = new Menu({ pictures: window.spel.pictures, game, player, canvas: renderer.domElement, camera, setQuality });
   $('status').hidden = true; document.body.classList.add('ready');
