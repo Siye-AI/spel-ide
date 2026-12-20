@@ -15,7 +15,7 @@ Spelet öppnas på http://127.0.0.1:8737/. Om Node är installerat startar ocks�
 Spelet ligger på GitHub Pages och servern på Render.com. Båda är gratis.
 
 1. Logga in på https://render.com med ditt GitHub-konto.
-2. Välj **New → Blueprint** och sedan repot `spel-ide`. Render läser `render.yaml` och skapar servern `city-shooter` med gratisplanen.
+2. Välj **New → Blueprint** och sedan repot `around-the-block`. Render läser `render.yaml` och skapar servern `city-shooter` med gratisplanen.
 3. När servern är igång får den en adress, till exempel `https://city-shooter.onrender.com`.
 4. Skriv in adressen i `js/net.js`, med `wss://` i stället för `https://`:
    ```js
