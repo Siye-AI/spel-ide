@@ -98,7 +98,7 @@ function handle(p, m) {
 
 const server = http.createServer((req, res) => {     // vanliga besök får bara ett svar om att servern lever
   res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
-  res.end(`City shooter server. ${[...rooms.values()].reduce((n, r) => n + r.players.size, 0)} playing.\n`);
+  res.end(`Around the block server. ${[...rooms.values()].reduce((n, r) => n + r.players.size, 0)} playing.\n`);
 });
 server.on('upgrade', (req, socket) => {
   const key = req.headers['sec-websocket-key'];
@@ -109,4 +109,4 @@ server.on('upgrade', (req, socket) => {
   const p = { id: nextId++ };
   p.link = connect(socket, (m) => handle(p, m), () => leave(p));
 });
-server.listen(PORT, () => console.log(`City shooter server on port ${PORT}`));
+server.listen(PORT, () => console.log(`Around the block server on port ${PORT}`));

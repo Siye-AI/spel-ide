@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>City shooter</title>
+<title>Around the block</title>
 <link rel="icon" href="data:,">
 <style>
 *{box-sizing:border-box}
@@ -15,6 +15,8 @@ h1{margin:0;font-size:clamp(52px,8vw,104px);line-height:.95;font-weight:400;text
 #menu p{margin:0;max-width:34em}
 #result{font-size:20px}
 h1.killed{color:#ff4b3e}
+#game{margin:0 0 -14px;font-size:22px;letter-spacing:.18em;text-transform:uppercase;color:#f5c518}
+#menu:has(#view-loadout:not([hidden])) #game{display:none}
 #tally{font-size:30px;line-height:1}
 #tally b{font-size:76px;font-weight:400;color:#f5c518}
 #death{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:6px;pointer-events:none;background:radial-gradient(ellipse at center,rgba(60,0,0,.35),rgba(120,0,0,.8));text-shadow:0 3px 18px rgba(0,0,0,.8);animation:killed .5s ease-out}
@@ -133,6 +135,7 @@ fieldset small{flex-basis:100%;opacity:.85}
 <div id="veil"></div>
 <div id="death"><b>KILLED</b><span id="deathkills"></span></div>
 <main id="menu">
+  <p id="game">Around the block</p>
   <h1 id="title">&nbsp;</h1>
   <p id="status" role="status">Loading … (run python start.py if nothing happens)</p>
   <section class="view" id="view-main">

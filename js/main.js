@@ -124,7 +124,7 @@ async function build() {
   document.body.prepend(renderer.domElement);
   addEventListener('resize', resize); resize();
   const mood = SITE.mood, sun = new THREE.Vector3(...mood.sun).normalize(), { default: town } = await import(`./cities/${ID}.js`);
-  document.title = $('title').textContent = SITE.name; cloth = flagTexture(town.flag);
+  $('title').textContent = SITE.name; document.title = `Around the block · ${SITE.name}`; cloth = flagTexture(town.flag);
 
   await step('Painting the sky …');
   const sky = T.skyTexture(sun, mood.sky), pm = new THREE.PMREMGenerator(renderer);
