@@ -1,0 +1,10 @@
+# Servern för spel över nätet, på Render.com (gratis). Se README.md.
+services:
+  - type: web
+    name: city-shooter
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: echo "Inget att bygga"
+    startCommand: node server.mjs
+    healthCheckPath: /

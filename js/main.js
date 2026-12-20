@@ -218,8 +218,8 @@ const clock = new THREE.Clock();
 function loop() {
   const raw = clock.getDelta(), time = clock.elapsedTime;
   auto.frame(raw);
-  if (player.active) game.update(Math.min(raw, 0.05));
-  else menu?.update(Math.min(raw, 0.1));
+  if (player.active || (game.online && game.started)) game.update(Math.min(raw, 0.05));          // på nätet fortsätter spelet även i pausen
+  if (!player.active) menu?.update(Math.min(raw, 0.1));
   for (const f of animated) f(time);
   hideFar(frames, camera);
   render();

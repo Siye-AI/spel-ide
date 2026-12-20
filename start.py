@@ -1,7 +1,10 @@
 """Startar spelet: kör  python start.py  så öppnas det i webbläsaren."""
+import atexit
 import functools
 import http.server
 import pathlib
+import shutil
+import subprocess
 import sys
 import webbrowser
 
@@ -35,8 +38,20 @@ def make_server(handler, port):
         return Server(("127.0.0.1", 0), handler)  # upptagen: låt datorn välja en ledig
 
 
+def start_online_server():
+    """Startar servern för spel över nätet på den här datorn, om Node finns. Stängs när spelet stängs."""
+    node = shutil.which("node")
+    if not node:
+        print("Node is not installed, so Play online only works with a server on the internet.")
+        return
+    proc = subprocess.Popen([node, str(ROOT / "server" / "server.mjs")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    atexit.register(proc.terminate)
+
+
 def main():
     handler = functools.partial(Handler, directory=str(ROOT))
+    if len(sys.argv) == 1:
+        start_online_server()  # tester med eget portnummer startar sin egen
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8737
     with make_server(handler, port) as server:
         url = f"http://127.0.0.1:{server.server_address[1]}/"

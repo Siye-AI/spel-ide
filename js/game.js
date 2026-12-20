@@ -8,6 +8,7 @@ import { Weapon } from './weapon.js';
 import { ARSENAL, GRENADES, LOADOUT } from './arsenal.js';
 import { Explosives } from './explosives.js';
 import { AVATAR_TINT, Part } from './parts.js';
+import { Net } from './net.js';
 import { Pickups } from './pickups.js';
 
 const $ = (id) => document.getElementById(id);
@@ -29,7 +30,8 @@ export class Game {
     this.fx = new Effects(scene);
     this.enemies = new Enemies(scene, this.world, this.nav, this.fx, sound);
     this.weapon = new Weapon(scene.environment, sun);
-    this.explosives = new Explosives(scene, this.world, this.fx, sound, (p, def) => this.boom(p, def));
+    this.explosives = new Explosives(scene, this.world, this.fx, sound, (p, def, owner) => this.boom(p, def, owner));
+    this.net = new Net(this); this.online = false;
     this.mouse = { fire: false, click: false, aim: false, dx: 0, dy: 0 };
     this.loadout = { ...LOADOUT }; this.nade = GRENADES[0];
     player.onSlide = () => sound.play('slide');
@@ -50,6 +52,7 @@ export class Game {
     this.me = this.enemies.make(type, 0, 0, null, AVATAR_TINT[type]); this.me.avatar = id; this.me.see = true; this.me.root.visible = this.me.shadow.visible = false;
     if (old) { this.me.pos.copy(old.pos); this.me.yaw = old.yaw; }
     this.scene.add(this.me.root, this.me.shadow);
+    if (this.online) this.net.avatar(id);
   }
 
   // Byt kameraläge med V. Sparas av menyn.
@@ -100,17 +103,45 @@ export class Game {
     this.enemies.clear(); this.bossFor = 0; this.explosives.clear(); this.fx.clearSmoke(); this.pickups.reset(); this.weapon.reset(this.loadout); this.player.place(...SPAWN);
     this.nade = GRENADES.find((d) => d.id === this.loadout.grenade); this.slotShown = null;
     $('slots').innerHTML = this.weapon.slots.map((k, i) => `<li><b>${i + 1}</b> ${ARSENAL[k].name}</li>`).join('') + `<li><b>G</b> ${this.nade.name}</li>`;
-    this.diff = DIFFICULTY[this.difficulty];
+    this.diff = DIFFICULTY[this.online ? 'normal' : this.difficulty];
     Object.assign(this, { started: true, record: false, over: false, health: 100, armor: ARMOR, grenades: this.nade.max, throwWait: 0, sinceHurt: 99, slotTime: 5, score: 0, kills: 0, wave: 0, queue: [], pause: 2.5, navTimer: 0, spawnTimer: 0, time: 0, shake: 0, place: '', stepAt: 0 });
     this.mouse.fire = this.mouse.aim = this.mouse.click = false;
     for (const c of [...this.crates, ...this.vests]) { c.wait = 0; c.m.visible = true; }
     for (const id of ['hurt', 'marker', 'toast', 'arrow', 'scope']) $(id).style.opacity = 0;
+    document.body.classList.remove('dead');
+    if (this.online) { this.pause = Infinity; this.respawn(true); this.toast(this.net.teamPlay ? `You are on the ${this.net.team} team` : 'Everyone against everyone', `First to ${this.net.goal} kills wins`, 3); }
     this.hud();
   }
 
   leave() {                                            // tillbaka till startmenyn
-    this.enemies.clear(); this.explosives.clear(); this.started = false; this.over = false;
+    this.goOffline(); this.enemies.clear(); this.explosives.clear(); this.started = false; this.over = false;
   }
+
+  // ---- Spel över nätet ----
+  async goOnline(opts) { await this.net.connect(opts); this.online = true; this.started = false; }
+  goOffline() { if (this.online) { this.net.close(); this.online = false; this.started = false; } }
+
+  // Ny start på en plats där ingen fiende står nära eller ser en.
+  respawn(first = false) {
+    const v = new THREE.Vector3(), eye = new THREE.Vector3(), net = this.net;
+    const safe = (x, z) => { if (net.enemiesNear(x, z, 28)) return false; v.set(x, heightAt(x, z) + 1.6, z);
+      for (const r of net.players.values()) if (r.alive && r.target && !net.friend(r.team) && this.world.clear(v, eye.copy(r.target).setY(r.target.y + 1.6))) return false; return true; };
+    this.nav.update(SPAWN[0], SPAWN[1]);
+    const s = this.nav.spot(0, 400, safe) ?? this.nav.spot(0, 400, (x, z) => !net.enemiesNear(x, z, 15)) ?? SPAWN;
+    this.player.place(s[0], s[1], Math.random() * 6.283, 0);
+    Object.assign(this, { over: false, health: 100, armor: ARMOR, grenades: this.nade.max, sinceHurt: 99, lastBy: null });
+    if (!first) this.weapon.reset(this.loadout);
+    document.body.classList.remove('dead');
+  }
+
+  // Granat eller raket från någon annan på nätet.
+  remoteExplosive(m) {
+    const def = m.k === 'r' ? ARSENAL.find((d) => d.rocket) : GRENADES.find((d) => d.id === m.d); if (!def) return;
+    const p = new THREE.Vector3(...m.p), v = new THREE.Vector3(...m.v);
+    if (m.k === 'r') { this.explosives.launchRocket(p, v, m.l, def, m.id); this.sound.play('rocket', p); } else this.explosives.grenade(p, v, def, m.id);
+  }
+
+  feed(text) { const li = document.createElement('li'); li.textContent = text; $('feed').prepend(li); while ($('feed').children.length > 4) $('feed').lastChild.remove(); setTimeout(() => li.remove(), 4000); }
 
   nextWave() {
     const w = ++this.wave, q = [], add = (t, n) => { for (let i = 0; i < n; i++) q.push(t); };
@@ -148,13 +179,24 @@ export class Game {
     me.recoil = 1;
     this.sound.play(def.melee ? 'knife' : def.sound);
 
-    if (def.melee) this.stab(o, aim(), def);
+    if (def.melee) { this.stab(o, aim(), def); if (this.online) this.net.shot(muzzle, null, 'knife'); }
     else if (def.rocket) {
       const d = aim(), wall = this.world.raycast(o, d, 250), end = wall?.point ?? o.clone().addScaledVector(d, 250), path = end.sub(muzzle), dist = path.length();
       this.explosives.launchRocket(muzzle, path.normalize(), Math.max(0.1, dist - 0.15), def);
+      if (this.online) this.net.explosive({ k: 'r', p: muzzle.toArray(), v: path.toArray(), l: Math.max(0.1, dist - 0.15) });
     } else {
+      let end = null;
       for (let i = 0; i < (def.pellets ?? 1); i++) {
         const d = aim(), wall = this.world.raycast(o, d, def.pellets ? 70 : 320);
+        const other = this.online && this.net.raycast(o, d, wall?.dist ?? 320);
+        if (other) {                                   // träffade en annan spelare
+          const far = def.far ? 1 - 0.5 * Math.min(1, Math.max(0, (other.dist - def.near) / (def.far - def.near))) : 1;
+          this.net.hit(other.remote, def.damage * far * DAMAGE[other.part] * this.pickups.factor('damage'), other.part, o, def.name);
+          this.fx.bodyHit(other.point, d.clone().negate(), false); this.fx.tracer(muzzle, other.point); end ??= other.point;
+          if (i < 1 || !hits.size) { this.sound.play(other.part === 'head' ? 'head' : 'hit'); this.mark(other.part === 'head' ? 'head' : ''); } hits.set(other.remote, 1);
+          continue;
+        }
+        end ??= wall?.point ?? o.clone().addScaledVector(d, 70);
         let body = this.enemies.raycast(o, d, wall?.dist ?? 320), through = def.pierce ? 3 : 1;
         this.fx.tracer(muzzle, (def.pierce ? null : body?.point) ?? wall?.point ?? o.clone().addScaledVector(d, 70));
         while (body && through-- > 0) {                // prickskyttekulan går igenom flera fiender
@@ -165,6 +207,7 @@ export class Game {
         }
         if (wall && (!body || def.pierce)) { this.fx.impact(wall); if (i < 2 && wall.surface !== 'water' && wall.surface !== 'leaf') this.sound.play(wall.surface, wall.point); }
       }
+      if (this.online) this.net.shot(muzzle, end, def.sound);
       const side = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0), d = aim();      // tomhylsan ut åt höger
       const big = def.pellets || def.pierce ? 1.8 : 1;
       if (!this.third) this.fx.addBit(o.clone().addScaledVector(side, 0.16).add(new THREE.Vector3(0, -0.14, 0)).addScaledVector(d, 0.65), side.multiplyScalar(1.8 + Math.random()).add(new THREE.Vector3(0, 1.8, 0)), 0.008 * big, def.pellets ? 0xb03024 : 0xd9a53a, 1.6, 2.6);
@@ -173,6 +216,8 @@ export class Game {
   }
 
   stab(o, d, def) {                                    // kniven når fiender rakt framför, även lite snett
+    const other = this.online && this.net.reach(o, d, def.range);
+    if (other) { this.net.hit(other.remote, def.damage, 'torso', o, def.name); this.sound.play('hit'); this.mark(''); return; }
     const reach = new THREE.Vector3(); let best = null, score = def.range;
     for (const e of this.enemies.list) {
       if (e.hp <= 0) continue;
@@ -200,7 +245,7 @@ export class Game {
   }
 
   // Explosion: skadar alla i närheten som inte står bakom något. Även dig själv.
-  boom(p, def) {
+  boom(p, def, owner = null) {
     if (def.smoke) { this.fx.smoke(p, def.radius, def.smoke); this.sound.play('smoke', p); return; }
     const y = heightAt(p.x, p.z), from = p.clone(), v = new THREE.Vector3(), inTown = p.x > BOUNDS.x0 && p.x < BOUNDS.x1 && p.z > BOUNDS.z0 && p.z < BOUNDS.z1;
     from.y = Math.max(p.y, inTown ? y : p.y) + 0.35;
@@ -212,7 +257,8 @@ export class Game {
       const d = e.pos.clone().sub(p).setY(0).normalize(), { dead } = this.enemies.damage(e, def.damage * f * this.pickups.factor('damage'), d, { vest: true });
       this.mark(dead ? 'kill' : ''); if (dead) { this.award(e, ', blown up', 25); this.sound.play('kill'); }
     }
-    const f = force(this.camera.position); if (f > 0) this.hurt(def.damage * f * 0.3, p);
+    const f = force(this.camera.position), theirs = owner !== null && owner !== undefined, friend = theirs && this.net.friend(this.net.players.get(owner)?.team);
+    if (f > 0 && !friend) this.hurt(def.damage * f * (theirs ? 0.6 : 0.3), p, theirs ? owner : null, def.name);
     this.shake = Math.min(1.6, this.shake + Math.max(0, 1.6 - p.distanceTo(this.camera.position) / 14));
   }
 
@@ -222,14 +268,16 @@ export class Game {
     const { camera } = this; camera.updateMatrixWorld();
     this.grenades--; this.throwWait = 0.8; this.weapon.dip = 0.8; this.sound.play('knife');
     const d = new THREE.Vector3(0, 0, -1).transformDirection(camera.matrixWorld);
-    this.explosives.throwGrenade(camera.position.clone().addScaledVector(d, 0.3).add(new THREE.Vector3(0, -0.1, 0)), d, this.player.vel, this.nade);
+    const at = camera.position.clone().addScaledVector(d, 0.3).add(new THREE.Vector3(0, -0.1, 0)), v = this.explosives.throwGrenade(at, d, this.player.vel, this.nade);
+    if (this.online) this.net.explosive({ k: 'g', d: this.nade.id, p: at.toArray(), v: v.toArray() });
   }
 
   pickWeapon(i) { if (this.weapon.select(i)) this.slotTime = 1.8; }
   cycleWeapon(step) { const { slots, next } = this.weapon, n = slots.length; this.pickWeapon(slots[(slots.indexOf(next) + step + n) % n]); }
 
-  hurt(amount, from) {
+  hurt(amount, from, by = null, weapon = '') {
     if (this.over) return;
+    if (by !== null) { this.lastBy = by; this.lastWeapon = weapon; }
     amount *= this.diff.hurt;
     const stop = Math.min(this.armor, amount * 0.65);                 // västen tar 65 % av skadan tills den är slut
     if (this.armor > 0 && stop === this.armor) this.toast('Armor destroyed', 'Find a new vest, marked blue on the map', 2);
@@ -239,6 +287,11 @@ export class Game {
   }
 
   die() {
+    if (this.online) {                                 // på nätet: KILLED en stund, sedan en ny start
+      this.health = 0; this.over = true; this.respawnIn = 4; this.net.died(this.lastBy ?? null, this.lastBy != null ? this.lastWeapon : '');
+      $('deathkills').textContent = this.lastBy != null ? `by ${this.net.name(this.lastBy)}` : 'You blew yourself up'; document.body.classList.add('dead');
+      return;
+    }
     this.health = 0; this.over = true; this.record = this.score > this.best;
     if (this.record) { this.best = this.score; try { localStorage.setItem(BEST, this.score); } catch { /* sparas inte i privat läge */ } }
     this.onDeath?.();
@@ -257,6 +310,14 @@ export class Game {
 
   update(dt) {
     const { player, weapon: w, mouse: m } = this; this.time += dt;
+    if (this.online) {
+      this.net.update(dt);
+      if (this.over) {                                 // död: vänta på ny start
+        this.explosives.update(dt, this.enemies); this.fx.update(dt);
+        if ((this.respawnIn -= dt) <= 0) this.respawn();
+        this.hud(dt); return;
+      }
+    }
     player.slow = w.ads > 0.4 ? 0.55 : 1; player.load = w.def.move * this.pickups.factor('speed'); this.throwWait -= dt; player.noSprint = m.aim || m.fire || w.reload > 0;
     player.update(dt); this.moveMe(dt);
     const speed = player.pace;
@@ -269,7 +330,7 @@ export class Game {
 
     if ((this.navTimer -= dt) <= 0) { this.navTimer = 0.45; this.nav.update(player.pos.x, player.pos.z); }
     this.enemies.update(dt, player, (a, f) => this.hurt(a, f));
-    this.explosives.update(dt, this.enemies);
+    this.explosives.update(dt, this.online ? { raycast: (o, d, max) => this.net.raycast(o, d, max) ?? this.enemies.raycast(o, d, max) } : this.enemies);
     if (this.over) return;
     this.fx.update(dt);
 
@@ -300,9 +361,9 @@ export class Game {
     const w = this.weapon, left = this.queue.length + this.enemies.alive;
     this.set('ammo', w.def.melee ? '' : w.ammo); this.set('reserve', w.def.melee ? '' : Number.isFinite(w.reserve) ? w.reserve : '∞'); this.set('weapon', w.def.name); this.set('nades', `${this.nade.name} ${this.grenades}`);
     $('vestbar').style.width = `${this.armor}%`; $('scope').style.opacity = w.scoped ? 1 : 0;
-    if (this.slotShown !== w.next) { this.slotShown = w.next; [...$('slots').children].forEach((li, i) => li.classList.toggle('on', w.slots[i] === w.next)); } this.set('score', this.score); this.set('place', placeAt(this.player.pos.x, this.player.pos.z));
+    if (this.slotShown !== w.next) { this.slotShown = w.next; [...$('slots').children].forEach((li, i) => li.classList.toggle('on', w.slots[i] === w.next)); } this.set('score', this.online ? this.net.me().kills : this.score); this.set('scorelabel', this.online ? 'kills' : 'points'); this.set('place', placeAt(this.player.pos.x, this.player.pos.z));
     this.set('boost', this.pickups.status);
-    this.set('wave', this.wave ? `Wave ${this.wave}` : 'Get ready'); this.set('left', this.pause > 0 ? '' : left === 1 ? '1 enemy left' : `${left} enemies left`);
+    if (this.online) this.onlineHud(); else this.set('wave', this.wave ? `Wave ${this.wave}` : 'Get ready'); if (!this.online) this.set('left', this.pause > 0 ? '' : left === 1 ? '1 enemy left' : `${left} enemies left`);
     const boss = this.enemies.list.find((e) => e.boss && e.hp > 0); $('boss').style.display = boss ? 'block' : 'none';
     if (boss) { this.set('bossname', boss.boss.name); $('bosshp').style.width = `${Math.max(0, boss.hp / boss.T.hp) * 100}%`; $('bossvest').style.width = `${boss.T.armor ? boss.armor / boss.T.armor * 100 : 0}%`; }
     $('ammo').classList.toggle('low', w.ammo <= w.def.mag / 4); $('bar').style.width = `${this.health}%`; $('bar').classList.toggle('low', this.health < 35); $('reload').style.opacity = w.reload > 0 ? 1 : 0;
@@ -313,6 +374,12 @@ export class Game {
     const cross = $('cross'), gap = Math.tan(w.spread(speed)) / Math.tan(FOV * Math.PI / 360) * innerHeight / 2 + 3;
     cross.style.setProperty('--g', `${gap.toFixed(1)}px`); cross.style.opacity = (w.ads > 0.5 && !w.def.pellets) || w.run > 0.5 || w.reload > 0 ? 0 : 1;
     if ((this.mapTick = (this.mapTick ?? 0) + 1) % 3 === 0) this.radar();
+  }
+
+  onlineHud() {
+    const n = this.net, me = n.me();
+    if (n.teamPlay) { this.set('wave', `Red ${n.teams.red} – ${n.teams.blue} Blue`); this.set('left', `You are ${n.team} · first to ${n.goal}`); }
+    else { const top = [...n.stats].sort((a, b) => b.kills - a.kills)[0]; this.set('wave', `You ${me.kills} · Best ${top?.kills ?? 0}${top && top.id !== n.id ? ` (${top.name})` : ''}`); this.set('left', `${n.stats.length} playing · first to ${n.goal}`); }
   }
 
   drawMap() {                                          // hela kartan ritas en gång, sedan visas bara en bit av den
@@ -327,6 +394,7 @@ export class Game {
     for (const k of this.crates) if (k.wait <= 0) dot(k.x, k.z, '#2f9e44', 2.2, this.weapon.low);
     for (const k of this.vests) if (k.wait <= 0) dot(k.x, k.z, '#1c7ed6', 2.2, this.armor < 25);
     for (const i of this.pickups.items) if (i.wait <= 0) dot(i.x, i.z, i.k.dot, i.id === 'heavy' ? 2.8 : 2, i.k.urgent?.(this));
+    if (this.online) this.net.dots(dot);
     for (const e of this.enemies.list) if (e.hp > 0) dot(e.pos.x, e.pos.z, e.boss ? '#f5c518' : e.type === 'robot' ? '#e8590c' : '#d6182b', e.boss ? 3.6 : e.type === 'robot' ? 2.8 : 2.1, true);
     g.restore(); g.fillStyle = '#f5c518'; g.beginPath(); g.moveTo(R, R - 8); g.lineTo(R + 6, R + 6); g.lineTo(R, R + 3); g.lineTo(R - 6, R + 6); g.fill();
   }

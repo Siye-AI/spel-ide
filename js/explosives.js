@@ -1,4 +1,5 @@
-// Handgranater som studsar och raketer som flyger. onBoom(punkt, vapen) anropas när något smäller.
+// Handgranater som studsar och raketer som flyger. onBoom(punkt, vapen, ägare) anropas när något smäller.
+// ägare är null för våra egna, annars id för den spelare på nätet som kastade eller sköt.
 import * as THREE from 'three';
 import { BOUNDS, WATER, heightAt } from './site.js';
 import { GRENADES } from './arsenal.js';
@@ -15,8 +16,9 @@ export class Explosives {
   }
 
   add(geo, p, v, extra) { const m = new THREE.Mesh(geo, this.mat); m.position.copy(p); this.scene.add(m); this.live.push({ m, v, ...extra }); return m; }
-  throwGrenade(p, dir, carry, def) { this.add(this.grenadeGeo[def.id], p, dir.clone().multiplyScalar(17).add(new THREE.Vector3(carry.x * 0.6, 3.2, carry.z * 0.6)), { fuse: def.fuse, def }); }
-  launchRocket(p, dir, dist, def) { this.add(this.rocketGeo, p, dir.clone().multiplyScalar(ROCKET_SPEED), { rocket: true, left: dist, smoke: 0, dir: dir.clone(), def }).lookAt(p.clone().add(dir)); }
+  throwGrenade(p, dir, carry, def) { const v = dir.clone().multiplyScalar(17).add(new THREE.Vector3(carry.x * 0.6, 3.2, carry.z * 0.6)); this.grenade(p, v, def, null); return v; }
+  grenade(p, v, def, owner) { this.add(this.grenadeGeo[def.id], p, v.clone(), { fuse: def.fuse, def, owner }); }
+  launchRocket(p, dir, dist, def, owner = null) { this.add(this.rocketGeo, p, dir.clone().multiplyScalar(ROCKET_SPEED), { rocket: true, left: dist, smoke: 0, dir: dir.clone(), def, owner }).lookAt(p.clone().add(dir)); }
   clear() { for (const g of this.live) this.scene.remove(g.m); this.live = []; }
 
   inside(p) {
@@ -49,6 +51,6 @@ export class Explosives {
     }
     const out = this.live.filter((g) => g.done || g.drop);
     this.live = this.live.filter((g) => !g.done && !g.drop);
-    for (const g of out) { this.scene.remove(g.m); if (g.done) this.onBoom(g.m.position.clone(), g.def); }
+    for (const g of out) { this.scene.remove(g.m); if (g.done) this.onBoom(g.m.position.clone(), g.def, g.owner); }
   }
 }

@@ -1,13 +1,14 @@
 // Startmeny, paus, slutskärm och inställningar.
 // Lägen: 'start' (kameran åker runt i staden), 'playing', 'paused' och 'over'.
 import { ID, SITE, SITES, chooseCity } from './site.js';
+import { SERVER } from './net.js';
 import { CHOICES, LOADOUT } from './arsenal.js';
 import { AVATARS } from './parts.js';
 
 const $ = (id) => document.getElementById(id);
 const KEY = 'gamlastan.settings', RELOCK = 1300;       // webbläsaren vägrar låsa musen igen direkt efter Esc
-const DEFAULTS = { ...LOADOUT, avatar: 'soldier', difficulty: 'normal', quality: 'high', view: 'first', volume: 70, sensitivity: 100 };
-const OPTIONS = { difficulty: ['easy', 'normal', 'hard'], quality: ['low', 'medium', 'high'], view: ['first', 'shoulder', 'far'], avatar: AVATARS.map((a) => a.id), ...Object.fromEntries(Object.entries(CHOICES).map(([k, list]) => [k, list.map((d) => d.id)])) };
+const DEFAULTS = { ...LOADOUT, avatar: 'soldier', name: '', mode: 'team', difficulty: 'normal', quality: 'high', view: 'first', volume: 70, sensitivity: 100 };
+const OPTIONS = { difficulty: ['easy', 'normal', 'hard'], quality: ['low', 'medium', 'high'], view: ['first', 'shoulder', 'far'], mode: ['team', 'ffa'], avatar: AVATARS.map((a) => a.id), ...Object.fromEntries(Object.entries(CHOICES).map(([k, list]) => [k, list.map((d) => d.id)])) };
 const stats = (d) => (d.smoke ? `${d.max} grenades, lasts ${d.smoke} s` : d.fuse ? `${d.max} grenades, ${d.radius} m blast` : `${d.pellets ? `${d.pellets}×` : ''}${d.damage} damage, ${d.mag} ${d.mag === 1 ? 'shot' : 'shots'}`);
 
 // Kameraåkningar bakom startmenyn: [från x, y, z, vridning, lutning], [till ...], vinklar i grader
@@ -22,12 +23,16 @@ export class Menu {
       const saved = JSON.parse(localStorage.getItem(KEY)) ?? {};
       for (const k of Object.keys(OPTIONS)) if (OPTIONS[k].includes(saved[k])) this.settings[k] = saved[k];
       for (const [k, lo, hi] of [['volume', 0, 100], ['sensitivity', 20, 250]]) if (saved[k] >= lo && saved[k] <= hi) this.settings[k] = +saved[k];
+      if (typeof saved.name === 'string') this.settings.name = saved.name.slice(0, 16);
     } catch { /* inget sparat */ }
 
     // En ny omgång börjar alltid med att man väljer vapen.
     $('play').onclick = () => (this.state === 'paused' ? this.play(false) : this.view('loadout'));
     $('restart').onclick = $('toLoadout').onclick = () => this.view('loadout');
-    $('start').onclick = () => this.play(true);
+    $('start').onclick = () => { game.goOffline(); this.play(true); };
+    $('toOnline').onclick = () => this.view('online');
+    $('join').onclick = () => this.join();
+    game.net.onLost = () => { $('onlineNote').textContent = 'The connection to the server was lost.'; if (this.state === 'playing') document.exitPointerLock(); game.online = false; game.started = false; this.set('start'); this.view('online'); };
     this.cards(pictures);
     $('quit').onclick = () => { game.leave(); this.set('start'); };
     $('toCities').onclick = () => this.view('cities');
@@ -43,11 +48,12 @@ export class Menu {
     for (const b of document.querySelectorAll('.back')) b.onclick = () => this.view('main');
     addEventListener('keydown', (e) => { if (e.code === 'Escape' && this.state !== 'playing') this.view('main'); });
 
-    const forms = [$('settings'), $('loadout')], field = (k) => forms.map((f) => f.elements[k]).find(Boolean);
+    const forms = [$('settings'), $('loadout'), $('online')], field = (k) => forms.map((f) => f.elements[k]).find(Boolean);
     for (const [k, v] of Object.entries(this.settings)) field(k).value = v;
     const changed = () => {
       for (const k of Object.keys(OPTIONS)) this.settings[k] = field(k).value;
       for (const k of ['volume', 'sensitivity']) this.settings[k] = +field(k).value;
+      this.settings.name = field('name').value.slice(0, 16);
       this.apply();
       try { localStorage.setItem(KEY, JSON.stringify(this.settings)); } catch { /* sparas inte i privat läge */ }
     };
@@ -79,6 +85,21 @@ export class Menu {
     if (this.quality !== s.quality) { this.quality = s.quality; this.setQuality(s.quality); }
   }
 
+  // Gå med i en match på nätet: samma stad och samma läge spelar tillsammans.
+  async join() {
+    const { game, settings: s } = this, note = $('onlineNote');
+    if (game.online) return this.play(true);
+    if (!s.name.trim()) { note.textContent = 'Write a name first.'; $('online').elements.name.focus(); return; }
+    note.textContent = 'Connecting …'; $('join').disabled = true;
+    const slow = setTimeout(() => { note.textContent = 'Waking up the server. The first time can take up to a minute …'; }, 3000);
+    try {
+      await game.goOnline({ room: ID, mode: s.mode, name: s.name.trim(), avatar: s.avatar });
+      note.textContent = 'Connected. Click Join again if the game does not start.'; $('join').textContent = 'Start';
+      await this.play(true);
+    } catch (e) { note.textContent = e.message; }
+    clearTimeout(slow); $('join').disabled = false;
+  }
+
   async play(fresh) {
     if (this.waiting) return;
     this.waiting = true; this.fresh = fresh;
@@ -94,7 +115,7 @@ export class Menu {
     player.release(); game.mouse.fire = game.mouse.aim = game.mouse.click = false;
     if (on) {
       game.sound.unlock();
-      if (this.fresh || !game.started || game.over) game.reset();
+      if (this.fresh || !game.started || (game.over && !game.online)) game.reset();
       this.fresh = false; player.active = true; this.set('playing');
     } else {
       this.unlockedAt = performance.now(); player.active = false;
@@ -108,8 +129,8 @@ export class Menu {
     $('title').textContent = { paused: 'Paused', over: 'Killed' }[state] ?? SITE.name; $('title').classList.toggle('killed', state === 'over');
     $('tally').hidden = state !== 'over'; $('tallyn').textContent = game.kills; $('tallyw').textContent = game.kills === 1 ? 'kill' : 'kills';
     $('play').textContent = { paused: 'Resume', over: 'Play again' }[state] ?? 'Play';
-    $('restart').hidden = state !== 'paused'; $('quit').hidden = state === 'start'; $('toCities').hidden = $('toLoadout').hidden = state === 'paused'; $('veil').style.opacity = 0;
-    $('result').textContent = state === 'over' ? `Wave ${game.wave}, ${game.kills} ${game.kills === 1 ? 'enemy' : 'enemies'} down, ${game.score} points. ${game.record ? 'New best score!' : `Best score: ${game.best}.`}`
+    $('restart').hidden = state !== 'paused' || game.online; if (!game.online) $('join').textContent = 'Join'; $('quit').hidden = state === 'start'; $('toCities').hidden = $('toLoadout').hidden = state === 'paused'; $('veil').style.opacity = 0;
+    $('result').textContent = game.online && state === 'paused' ? 'You are still in the match. Others can shoot you.' : state === 'over' ? `Wave ${game.wave}, ${game.kills} ${game.kills === 1 ? 'enemy' : 'enemies'} down, ${game.score} points. ${game.record ? 'New best score!' : `Best score: ${game.best}.`}`
       : state === 'paused' ? `Wave ${Math.max(1, game.wave)}, ${game.score} points.` : game.best ? `Best score: ${game.best}` : SITE.line;
     if (state !== 'playing') this.view('main');
   }

@@ -27,9 +27,9 @@ function label(text) {
   g.fillStyle = '#15171b'; g.fillRect(0, 0, 128, 40); g.fillStyle = '#f2f2ee'; g.font = '700 34px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 64, 22);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return new THREE.MeshLambertMaterial({ map: t });
 }
-function nameTag(text) {                              // namnet ovanför bossens huvud
+export function nameTag(text, color = '#f5c518') {    // namnet ovanför bossens eller en annan spelares huvud
   const c = document.createElement('canvas'); c.width = 256; c.height = 64; const g = c.getContext('2d');
-  g.font = '700 40px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 8; g.strokeStyle = '#15171b'; g.strokeText(text, 128, 34); g.fillStyle = '#f5c518'; g.fillText(text, 128, 34);
+  g.font = '700 40px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 8; g.strokeStyle = '#15171b'; g.strokeText(text, 128, 34); g.fillStyle = color; g.fillText(text, 128, 34);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthWrite: false })); s.scale.set(1.6, 0.4, 1); return s;
 }

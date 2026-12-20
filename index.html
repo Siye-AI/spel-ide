@@ -26,7 +26,7 @@ h1.killed{color:#ff4b3e}
 #note{min-height:1.5em;color:#f5c518}
 .view{display:flex;flex-direction:column;align-items:flex-start;gap:20px;width:min(100%,640px)}
 body:not(.ready) .view{display:none}
-#menu:has(#view-cities:not([hidden])),#menu:has(#view-help:not([hidden])),#menu:has(#view-settings:not([hidden])){background:linear-gradient(to right,rgba(13,20,26,.9) 520px,rgba(13,20,26,.78) 760px,rgba(13,20,26,.35))}
+#menu:has(#view-online:not([hidden])),#menu:has(#view-cities:not([hidden])),#menu:has(#view-help:not([hidden])),#menu:has(#view-settings:not([hidden])){background:linear-gradient(to right,rgba(13,20,26,.9) 520px,rgba(13,20,26,.78) 760px,rgba(13,20,26,.35))}
 nav{display:flex;flex-direction:column;gap:8px;width:260px}
 button{font:inherit;font-size:21px;min-height:50px;padding:8px 22px;border:0;text-align:left;background:rgba(255,255,255,.12);color:#fff;cursor:pointer}
 button:hover{background:rgba(255,255,255,.24)}
@@ -52,6 +52,7 @@ small{font-size:15px}
 fieldset small{flex-basis:100%;opacity:.85}
 .range{display:grid;grid-template-columns:8em minmax(0,1fr) 3.5em;align-items:center;gap:14px;font-size:19px}
 .range input{width:100%;height:32px;accent-color:#f5c518}
+.range input[type=text]{height:44px;padding:0 12px;border:0;font:inherit;color:#fff;background:rgba(255,255,255,.12)}
 #view-loadout{width:min(100%,1180px);gap:16px}
 #menu:has(#view-loadout:not([hidden])){background:rgba(13,20,26,.84);gap:12px;padding-block:24px}
 #menu:has(#view-loadout:not([hidden])) h1{font-size:40px}
@@ -141,6 +142,7 @@ fieldset small{flex-basis:100%;opacity:.85}
       <button id="play" class="primary">Play</button>
       <button id="restart" hidden>Restart</button>
       <button id="toLoadout">Choose weapons</button>
+      <button id="toOnline">Play online</button>
       <button id="toCities">Choose city</button>
       <button id="toHelp">How to play</button>
       <button id="toSettings">Settings</button>
@@ -155,6 +157,18 @@ fieldset small{flex-basis:100%;opacity:.85}
       <fieldset id="pick-avatar"><legend>Avatar (seen in third person, press V)</legend></fieldset>
     </form>
     <div class="row"><button id="start" class="primary">Start game</button><button class="back">Back</button></div>
+  </section>
+  <section class="view" id="view-online" hidden>
+    <form id="online">
+      <label class="range">Your name <input type="text" name="name" maxlength="16" autocomplete="nickname" spellcheck="false"></label>
+      <fieldset><legend>Mode</legend>
+        <label><input type="radio" name="mode" value="team"><span>Red vs blue</span></label>
+        <label><input type="radio" name="mode" value="ffa"><span>Everyone vs everyone</span></label>
+        <small>Everyone who picks the same city and mode plays together. Weapons and avatar come from Choose weapons.</small>
+      </fieldset>
+    </form>
+    <p id="onlineNote" role="status"></p>
+    <div class="row"><button id="join" class="primary">Join</button><button class="back">Back</button></div>
   </section>
   <section class="view" id="view-cities" hidden>
     <div id="cities"></div>
@@ -220,7 +234,7 @@ fieldset small{flex-basis:100%;opacity:.85}
   <div id="arrow"><i></i></div>
   <div id="cross"><i></i><i></i><i></i><i></i></div>
   <div id="marker"><i style="--n:0"></i><i style="--n:1"></i><i style="--n:2"></i><i style="--n:3"></i></div>
-  <div id="points"><span id="score">0</span> <small>points</small></div>
+  <div id="points"><span id="score">0</span> <small id="scorelabel">points</small></div>
   <div id="waves"><div id="wave"></div><div id="left"></div></div>
   <div id="boss"><div id="bossname"></div><div id="bossvestbg"><div id="bossvest"></div></div><div id="bossbg"><div id="bosshp"></div></div></div>
   <canvas id="map" width="160" height="160"></canvas>
