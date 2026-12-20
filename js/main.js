@@ -22,7 +22,7 @@ function resize() {
 }
 function render() {                                    // staden först, sedan vapnet ovanpå
   renderer.clear(); game?.placeView(); renderer.render(scene, camera); game?.restoreView();
-  if (!player.active || game.third) return;
+  if (!player.active || game.third || (game.online && game.over)) return;
   const w = game.weapon; w.camera.quaternion.copy(camera.quaternion);
   renderer.clearDepth(); renderer.render(w.scene, w.camera);
 }

@@ -16,13 +16,31 @@ const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]), arr = (v) => [+v.x.toFixe
 export class Net {
   constructor(game) {
     this.game = game; this.players = new Map(); this.caster = new THREE.Raycaster(); this.wait = 0;
-    this.id = null; this.team = null; this.mode = 'team'; this.teams = { red: 0, blue: 0 }; this.goal = 0; this.stats = []; this.on = false;
+    this.id = null; this.team = null; this.mode = 'team'; this.stats = []; this.on = false;
+    this.phase = 'waiting'; this.round = 0; this.endsAt = 0; this.wins = { red: 0, blue: 0 }; this.winner = null; this.alive = new Set();
   }
 
   get teamPlay() { return this.mode === 'team'; }
   friend(team) { return this.teamPlay && team === this.team; }
   name(id) { return id === this.id ? 'You' : this.players.get(id)?.name ?? 'Someone'; }
-  me() { return this.stats.find((p) => p.id === this.id) ?? { kills: 0, deaths: 0 }; }
+  me() { return this.stats.find((p) => p.id === this.id) ?? { kills: 0, deaths: 0, wins: 0 }; }
+  get timeLeft() { return Math.max(0, (this.endsAt - performance.now()) / 1000); }
+
+  // Läget i rundan från servern: fas, tid kvar, vinster, vem som lever och vilket lag alla är i.
+  roundInfo(m) {
+    Object.assign(this, { phase: m.phase, round: m.round, endsAt: performance.now() + m.left, wins: m.wins, winner: m.winner, stats: m.players });
+    this.alive = new Set(m.players.filter((p) => p.alive).map((p) => p.id));
+    for (const p of m.players) {
+      if (p.id === this.id) this.team = p.team;
+      const r = this.players.get(p.id); if (r && r.team !== p.team) { r.team = p.team; this.body(r); }
+    }
+  }
+
+  // Vem man tittar på när man är ute: helst en lagkamrat.
+  watch() {
+    const live = [...this.players.values()].filter((r) => r.alive && r.target && this.alive.has(r.id));
+    return live.find((r) => this.friend(r.team)) ?? live[0] ?? null;
+  }
 
   // Ansluter och går med i rummet. Gratisservern kan sova och ta en stund att vakna.
   connect(opts) {
@@ -65,9 +83,17 @@ export class Net {
     const g = this.game, r = this.players.get(m.id);
     switch (m.type) {
       case 'welcome':
-        Object.assign(this, { id: m.id, team: m.team, mode: m.mode, teams: m.teams, goal: m.goal, stats: m.players });
+        Object.assign(this, { id: m.id, team: m.team, mode: m.mode }); this.roundInfo(m);
         for (const p of m.players) this.add(p);
         break;
+      case 'round': {
+        const old = this.round, was = this.phase; this.roundInfo(m);
+        if (!g.started) break;
+        if (m.phase === 'live' && m.round !== old) g.roundStart();
+        else if (m.phase === 'end') g.roundEnd(m);
+        else if (m.phase === 'waiting' && was !== 'waiting') g.roundWaiting();
+        break;
+      }
       case 'joined': this.add(m.player); this.stats.push(m.player); g.feed(`${m.player.name} joined`); break;
       case 'left': if (r) { g.feed(`${r.name} left`); g.scene.remove(r.e.root, r.e.shadow); this.players.delete(m.id); } this.stats = this.stats.filter((p) => p.id !== m.id); break;
       case 'avatar': if (r) { r.avatar = m.avatar; this.body(r); } break;
@@ -80,26 +106,24 @@ export class Net {
       case 'nade': if (r) { r.seenAt = g.time; g.remoteExplosive(m); } break;
       case 'hit': g.hurt(m.dmg, v3(m.from), m.by, m.weapon); break;
       case 'kill': {
-        const v = this.players.get(m.victim);
+        const v = this.players.get(m.victim); if (m.out) this.alive.delete(m.victim);
         if (v && v.alive) { v.alive = false; this.fall(v); }
         g.feed(m.killer ? `${this.name(m.killer)} killed ${this.name(m.victim)}${m.weapon ? ` (${m.weapon})` : ''}` : `${this.name(m.victim)} died`);
         if (m.killer === this.id) { g.mark('kill'); g.sound.play('kill'); }
         break;
       }
-      case 'score': Object.assign(this, { teams: m.teams, stats: m.players, goal: m.goal }); break;
-      case 'end': {
-        const won = this.teamPlay ? m.winner === this.team : m.winner === this.id;
-        g.toast(won ? 'You win!' : this.teamPlay ? `${m.winner === 'red' ? 'Red' : 'Blue'} team wins` : `${m.name} wins`, 'A new match starts in 10 seconds', 9.5);
-        break;
-      }
-      case 'restart': g.toast('New match', this.teamPlay ? `You are on the ${this.team} team` : 'Everyone against everyone', 2.5); g.respawn(); break;
+      case 'score': Object.assign(this, { stats: m.players, wins: m.wins }); break;
     }
   }
 
   state(r, m) {
     const first = !r.target; r.target = v3(m.p); r.vel.set(...m.v); r.yaw = m.y; r.pitch = m.x; r.crouch = m.c;
     if (m.a && !r.alive) { r.alive = true; this.revive(r); }
-    if (first || (m.a && r.e.pos.distanceTo(r.target) > 6)) r.e.pos.copy(r.target);       // första gången eller efter en ny start: hoppa dit
+    if (!m.a) {                                      // död eller tittar på: kroppen ligger kvar om den föll, annars syns den inte
+      if (r.alive) { r.alive = false; if (!r.e.dead) r.e.root.visible = r.e.shadow.visible = false; }
+      return;
+    }
+    if (first || r.e.pos.distanceTo(r.target) > 6) r.e.pos.copy(r.target);       // första gången eller efter en ny start: hoppa dit
     r.e.root.visible = r.e.shadow.visible = true;
   }
 

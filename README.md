@@ -29,7 +29,11 @@ En annan server går att prova utan att ändra koden: lägg till `?server=wss://
 
 ## Lägen
 
-- **Red vs blue:** två lag, först till 50 kills vinner.
-- **Everyone vs everyone:** alla mot alla, först till 20 kills vinner.
+Man spelar i rundor på högst tre minuter. Den som dör är ute och tittar på tills nästa runda.
+
+- **Red vs blue:** två lag. Laget som har folk kvar när de andra är ute vinner rundan. Tar tiden slut vinner laget med flest kvar.
+- **Everyone vs everyone:** alla mot alla. Den sista som lever vinner rundan.
+
+Är man för få för rundor (ingen i andra laget, eller bara en spelare) föds man om direkt tills fler kommer.
 
 Alla som väljer samma stad och samma läge hamnar i samma match, högst 12 spelare.

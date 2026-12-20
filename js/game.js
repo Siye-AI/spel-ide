@@ -64,7 +64,7 @@ export class Game {
   // Var kameran ska stå. I tredjeperson flyttas den bakåt, men aldrig in i en vägg.
   // Kulorna går från pivot, så de träffar exakt där siktet är mitt på skärmen.
   placeView() {
-    const { camera: c, player: p, weapon: w } = this, v = VIEWS[this.view], show = !!v && p.active && !w.scoped;
+    const { camera: c, player: p, weapon: w } = this, v = VIEWS[this.view], show = !!v && p.active && !w.scoped && !(this.online && this.over);
     this.me.root.visible = this.me.shadow.visible = show; this.eye.copy(c.position); this.pivot.copy(c.position); this.third = show;
     if (!show) return;
     c.updateMatrixWorld(); const k = 1 - w.ads * 0.5, right = new THREE.Vector3().setFromMatrixColumn(c.matrixWorld, 0), back = new THREE.Vector3().setFromMatrixColumn(c.matrixWorld, 2);
@@ -109,7 +109,11 @@ export class Game {
     for (const c of [...this.crates, ...this.vests]) { c.wait = 0; c.m.visible = true; }
     for (const id of ['hurt', 'marker', 'toast', 'arrow', 'scope']) $(id).style.opacity = 0;
     document.body.classList.remove('dead');
-    if (this.online) { this.pause = Infinity; this.respawn(true); this.toast(this.net.teamPlay ? `You are on the ${this.net.team} team` : 'Everyone against everyone', `First to ${this.net.goal} kills wins`, 3); }
+    if (this.online) {
+      this.pause = Infinity; this.respawn(true); this.out = false;
+      if (this.net.phase === 'live' && !this.net.alive.has(this.net.id)) { this.over = this.out = true; this.deadFor = 99; this.toast('Round in progress', 'You play from the next round. Until then you watch.', 3.5); }
+      else this.toast(this.net.teamPlay ? `You are on the ${this.net.team} team` : 'Everyone against everyone', 'If you die you are out until the next round', 3.5);
+    }
     this.hud();
   }
 
@@ -124,14 +128,33 @@ export class Game {
   // Ny start på en plats där ingen fiende står nära eller ser en.
   respawn(first = false) {
     const v = new THREE.Vector3(), eye = new THREE.Vector3(), net = this.net;
-    const safe = (x, z) => { if (net.enemiesNear(x, z, 28)) return false; v.set(x, heightAt(x, z) + 1.6, z);
+    const mid = (BOUNDS.x0 + BOUNDS.x1) / 2, side = (x) => !net.teamPlay || (net.team === 'red' ? x < mid - 12 : x > mid + 12);   // lagen börjar på var sin sida
+    const safe = (x, z) => { if (!side(x) || net.enemiesNear(x, z, 28)) return false; v.set(x, heightAt(x, z) + 1.6, z);
       for (const r of net.players.values()) if (r.alive && r.target && !net.friend(r.team) && this.world.clear(v, eye.copy(r.target).setY(r.target.y + 1.6))) return false; return true; };
     this.nav.update(SPAWN[0], SPAWN[1]);
-    const s = this.nav.spot(0, 400, safe) ?? this.nav.spot(0, 400, (x, z) => !net.enemiesNear(x, z, 15)) ?? SPAWN;
+    const s = this.nav.spot(0, 400, safe) ?? this.nav.spot(0, 400, (x, z) => side(x) && !net.enemiesNear(x, z, 15)) ?? this.nav.spot(0, 400, () => true) ?? SPAWN;
     this.player.place(s[0], s[1], Math.random() * 6.283, 0);
-    Object.assign(this, { over: false, health: 100, armor: ARMOR, grenades: this.nade.max, sinceHurt: 99, lastBy: null });
+    Object.assign(this, { over: false, out: false, health: 100, armor: ARMOR, grenades: this.nade.max, sinceHurt: 99, lastBy: null });
     if (!first) this.weapon.reset(this.loadout);
     document.body.classList.remove('dead');
+  }
+
+  // Rundor: alla föds på nytt när en runda börjar.
+  roundStart() { for (const q of this.net.players.values()) q.e.tag.visible = q.alive; this.respawn(); this.toast(`Round ${this.net.round}`, this.net.teamPlay ? `You are on the ${this.net.team} team` : 'Last one standing wins', 2.5); }
+  roundEnd(m) {
+    const n = this.net, who = n.teamPlay ? (m.winner ? `${m.winner === 'red' ? 'Red' : 'Blue'} team wins the round` : 'Draw') : m.winner === n.id ? 'You win the round!' : m.winner ? `${n.name(m.winner)} wins the round` : 'Draw';
+    this.toast(m.round ? who : 'Get ready', 'Next round starts in 6 seconds', 5.5);
+  }
+  roundWaiting() { this.toast('Waiting for players', 'Free play until more join', 3); if (this.over) this.respawn(); }
+
+  // Ute ur rundan: kameran följer en som lever.
+  spectate(dt) {
+    const r = this.net.watch(), c = this.camera; this.watching = r?.name ?? '';
+    for (const q of this.net.players.values()) q.e.tag.visible = q.alive && q !== r;        // namnet på den man följer skymmer annars allt
+    if (!r) return;
+    const e = r.e, back = new THREE.Vector3(Math.sin(r.yaw), 0, Math.cos(r.yaw)), head = new THREE.Vector3(e.pos.x, e.pos.y + 2.1, e.pos.z);
+    const room = this.world.solidDistance(head, back, 3.6) - 0.3, want = head.addScaledVector(back, Math.max(0.3, Math.min(3.2, room)));
+    c.position.lerp(want, 1 - Math.exp(-dt * 8)); c.rotation.set(r.pitch * 0.6 - 0.18, r.yaw, 0);
   }
 
   // Granat eller raket från någon annan på nätet.
@@ -288,7 +311,8 @@ export class Game {
 
   die() {
     if (this.online) {                                 // på nätet: KILLED en stund, sedan en ny start
-      this.health = 0; this.over = true; this.respawnIn = 4; this.net.died(this.lastBy ?? null, this.lastBy != null ? this.lastWeapon : '');
+      this.health = 0; this.over = true; this.out = this.net.phase === 'live'; this.respawnIn = this.out ? Infinity : 4; this.deadFor = 0;
+      this.net.died(this.lastBy ?? null, this.lastBy != null ? this.lastWeapon : '');
       $('deathkills').textContent = this.lastBy != null ? `by ${this.net.name(this.lastBy)}` : 'You blew yourself up'; document.body.classList.add('dead');
       return;
     }
@@ -314,7 +338,9 @@ export class Game {
       this.net.update(dt);
       if (this.over) {                                 // död: vänta på ny start
         this.explosives.update(dt, this.enemies); this.fx.update(dt);
-        if ((this.respawnIn -= dt) <= 0) this.respawn();
+        this.deadFor += dt;
+        if (this.out) { if (this.deadFor > 3) { document.body.classList.remove('dead'); this.spectate(dt); } }   // ute: titta på de andra
+        else if ((this.respawnIn -= dt) <= 0) this.respawn();
         this.hud(dt); return;
       }
     }
@@ -377,9 +403,12 @@ export class Game {
   }
 
   onlineHud() {
-    const n = this.net, me = n.me();
-    if (n.teamPlay) { this.set('wave', `Red ${n.teams.red} – ${n.teams.blue} Blue`); this.set('left', `You are ${n.team} · first to ${n.goal}`); }
-    else { const top = [...n.stats].sort((a, b) => b.kills - a.kills)[0]; this.set('wave', `You ${me.kills} · Best ${top?.kills ?? 0}${top && top.id !== n.id ? ` (${top.name})` : ''}`); this.set('left', `${n.stats.length} playing · first to ${n.goal}`); }
+    const n = this.net, t = Math.ceil(n.timeLeft), clock = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+    const alive = (team) => n.stats.filter((p) => n.alive.has(p.id) && (!team || p.team === team)).length;
+    let line = n.phase === 'waiting' ? (n.teamPlay ? 'Waiting for a player on the other team' : 'Waiting for one more player')
+      : n.phase === 'end' ? `Next round in ${t}` : n.teamPlay ? `Round ${n.round} · ${clock} · ${alive('red')} vs ${alive('blue')} left` : `Round ${n.round} · ${clock} · ${alive()} left`;
+    if (this.out && this.deadFor > 3) line += this.watching ? ` · You are out, watching ${this.watching}` : ' · You are out';
+    this.set('wave', n.teamPlay ? `Red ${n.wins.red} – ${n.wins.blue} Blue` : `${n.me().wins} round ${n.me().wins === 1 ? 'win' : 'wins'}`); this.set('left', line);
   }
 
   drawMap() {                                          // hela kartan ritas en gång, sedan visas bara en bit av den

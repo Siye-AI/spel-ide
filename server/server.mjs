@@ -5,9 +5,9 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 
 const PORT = +process.env.PORT || 8738;
-const GOAL = { team: 50, ffa: 20 };                  // så många kills vinner matchen
+const ROUND = (+process.env.ROUND_SECONDS || 180) * 1000, BREAK = 6000;   // en runda är tre minuter, sedan en kort paus
 const MAX = 12;                                      // spelare per rum
-const rooms = new Map();                             // namn -> { mode, players: Map, teams, over }
+const rooms = new Map();                             // namn -> { mode, players, phase, round, wins }
 let nextId = 1;
 
 // ---- WebSocket, skrivet för hand så att inget behöver installeras ----
@@ -40,30 +40,84 @@ function connect(socket, onMessage, onClose) {
   return { send: (m) => { if (!closed) socket.write(frame(JSON.stringify(m))); }, close };
 }
 
-// ---- Rum, lag och poäng ----
+// ---- Rum, lag och rundor ----
+// En runda pågår i högst ROUND sekunder. Den som dör är ute tills nästa runda.
+// Laget (eller spelaren) som har folk kvar när de andra är ute vinner rundan. Tar tiden slut vinner de med flest kvar.
+// Är man för få att spela rundor ("waiting") föds man om direkt som förut.
 const clean = (s, n) => String(s ?? '').replace(/[^\p{L}\p{N} _.\-]/gu, '').trim().slice(0, n);
-const list = (room) => [...room.players.values()].map(({ id, name, team, avatar, kills, deaths }) => ({ id, name, team, avatar, kills, deaths }));
+const all = (room) => [...room.players.values()];
+const list = (room) => all(room).map(({ id, name, team, avatar, kills, deaths, wins, alive }) => ({ id, name, team, avatar, kills, deaths, wins, alive }));
 const tell = (room, m, skip) => { for (const p of room.players.values()) if (p !== skip) p.link.send(m); };
-const scores = (room) => ({ type: 'score', teams: room.teams, players: list(room), goal: GOAL[room.mode] });
+const count = (room, t) => all(room).filter((q) => q.team === t).length;
+const ready = (room) => (room.mode === 'team' ? count(room, 'red') > 0 && count(room, 'blue') > 0 : room.players.size >= 2);
+const info = (room) => ({ type: 'round', phase: room.phase, round: room.round, left: Math.max(0, room.endsAt - Date.now()), wins: room.wins, winner: room.winner, players: list(room) });
+
+function balance(room) {                              // jämna lag inför en ny runda, flytta de som kom sist
+  if (room.mode !== 'team') return;
+  for (;;) {
+    const r = count(room, 'red'), b = count(room, 'blue'); if (Math.abs(r - b) < 2) return;
+    const from = r > b ? 'red' : 'blue', p = all(room).reverse().find((q) => q.team === from); p.team = from === 'red' ? 'blue' : 'red';
+  }
+}
+
+function startRound(room) {
+  clearTimeout(room.timer); if (!rooms.has(room.key)) return;
+  for (const p of room.players.values()) { p.alive = true; p.roundKills = 0; }
+  room.winner = null;
+  if (!ready(room)) { room.phase = 'waiting'; room.endsAt = 0; tell(room, info(room)); return; }
+  balance(room); room.phase = 'live'; room.round++; room.endsAt = Date.now() + ROUND;
+  room.timer = setTimeout(() => endRound(room, true), ROUND);
+  tell(room, info(room));
+}
+
+function endRound(room, timeUp = false) {
+  clearTimeout(room.timer); if (!rooms.has(room.key) || room.phase !== 'live') return;
+  const alive = all(room).filter((p) => p.alive); let winner = null;
+  if (room.mode === 'team') {
+    const r = alive.filter((p) => p.team === 'red').length, b = alive.length - r;
+    winner = r > b ? 'red' : b > r ? 'blue' : null; if (winner) room.wins[winner]++;
+  } else {
+    const best = alive.sort((a, b) => b.roundKills - a.roundKills);
+    const p = best.length === 1 || (best.length > 1 && best[0].roundKills > best[1].roundKills) ? best[0] : null;
+    if (p) { p.wins++; winner = p.id; }
+  }
+  room.phase = 'end'; room.winner = winner; room.timeUp = timeUp; room.endsAt = Date.now() + BREAK;
+  tell(room, info(room));
+  room.timer = setTimeout(() => startRound(room), BREAK);
+}
+
+function check(room) {                                // ska rundan ta slut, eller kan rundor börja?
+  if (room.phase === 'waiting' && ready(room)) {      // nu är vi tillräckligt många: kort paus, sedan första rundan
+    room.phase = 'end'; room.winner = null; room.endsAt = Date.now() + BREAK; tell(room, info(room));
+    room.timer = setTimeout(() => startRound(room), BREAK); return;
+  }
+  if (room.phase !== 'live') return;
+  const alive = all(room).filter((p) => p.alive);
+  if (room.mode === 'team' ? new Set(alive.map((p) => p.team)).size < 2 : alive.length < 2) endRound(room);
+}
 
 function join(p, { room: name, mode, name: player, avatar }) {
   mode = mode === 'ffa' ? 'ffa' : 'team';
   const key = `${clean(name, 40) || 'stockholm'}:${mode}`;
   let room = rooms.get(key);
-  if (!room) rooms.set(key, room = { key, mode, players: new Map(), teams: { red: 0, blue: 0 }, over: false });
+  if (!room) rooms.set(key, room = { key, mode, players: new Map(), wins: { red: 0, blue: 0 }, phase: 'waiting', round: 0, endsAt: 0, winner: null });
   if (room.players.size >= MAX) return p.link.send({ type: 'full' });
-  const count = (t) => [...room.players.values()].filter((q) => q.team === t).length;
-  Object.assign(p, { room, name: clean(player, 16) || `Player ${p.id}`, avatar: clean(avatar, 16), kills: 0, deaths: 0 });
-  p.team = mode === 'team' ? (count('red') <= count('blue') ? 'red' : 'blue') : `p${p.id}`;
+  Object.assign(p, { room, name: clean(player, 16) || `Player ${p.id}`, avatar: clean(avatar, 16), kills: 0, deaths: 0, wins: 0, roundKills: 0 });
+  p.team = mode === 'team' ? (count(room, 'red') <= count(room, 'blue') ? 'red' : 'blue') : `p${p.id}`;
+  p.alive = room.phase !== 'live';                    // mitt i en runda: titta på tills nästa
   room.players.set(p.id, p);
-  p.link.send({ type: 'welcome', id: p.id, team: p.team, mode, players: list(room), teams: room.teams, goal: GOAL[mode] });
+  p.link.send({ ...info(room), type: 'welcome', id: p.id, team: p.team, mode });
   tell(room, { type: 'joined', player: list(room).find((q) => q.id === p.id) }, p);
+  check(room);
 }
 
 function leave(p) {
   const room = p.room; if (!room) return;
   room.players.delete(p.id); p.room = null;
-  if (!room.players.size) rooms.delete(room.key); else tell(room, { type: 'left', id: p.id });
+  if (!room.players.size) { clearTimeout(room.timer); rooms.delete(room.key); return; }
+  tell(room, { type: 'left', id: p.id });
+  if (!ready(room) && room.phase !== 'waiting') { clearTimeout(room.timer); startRound(room); }      // för få kvar: tillbaka till fritt spel
+  else check(room);
 }
 
 function handle(p, m) {
@@ -73,23 +127,16 @@ function handle(p, m) {
   switch (m.type) {
     case 'state': case 'shot': case 'nade': tell(room, { ...m, id: p.id }, p); break;      // bara vidare till de andra
     case 'hit':                                       // skytten säger att den träffade, offret räknar skadan
-      if (to && to !== p && (room.mode === 'ffa' || to.team !== p.team) && !room.over) to.link.send({ type: 'hit', by: p.id, dmg: Math.min(+m.dmg || 0, 600), part: m.part, from: m.from, weapon: m.weapon });
+      if (to && to !== p && to.alive && p.alive && room.phase !== 'end' && (room.mode === 'ffa' || to.team !== p.team)) to.link.send({ type: 'hit', by: p.id, dmg: Math.min(+m.dmg || 0, 600), part: m.part, from: m.from, weapon: m.weapon });
       break;
     case 'died': {                                    // offret säger att det dog, och vem som dödade
-      if (room.over) break;
+      if (room.phase === 'end' || !p.alive) break;
       const by = room.players.get(m.by), fair = by && by !== p && (room.mode === 'ffa' || by.team !== p.team);
-      p.deaths++; if (fair) { by.kills++; if (room.mode === 'team') room.teams[by.team]++; }
-      tell(room, { type: 'kill', killer: fair ? by.id : null, victim: p.id, weapon: clean(m.weapon, 24) });
-      tell(room, scores(room));
-      const best = fair && (room.mode === 'team' ? room.teams[by.team] : by.kills);
-      if (best >= GOAL[room.mode]) {
-        room.over = true; tell(room, { type: 'end', winner: room.mode === 'team' ? by.team : by.id, name: by.name });
-        setTimeout(() => {                           // ny match efter en stund
-          if (!rooms.has(room.key)) return;
-          room.over = false; room.teams = { red: 0, blue: 0 }; for (const q of room.players.values()) q.kills = q.deaths = 0;
-          tell(room, { type: 'restart' }); tell(room, scores(room));
-        }, 10000);
-      }
+      p.deaths++; if (fair) { by.kills++; by.roundKills++; }
+      if (room.phase === 'live') p.alive = false;
+      tell(room, { type: 'kill', killer: fair ? by.id : null, victim: p.id, weapon: clean(m.weapon, 24), out: !p.alive });
+      tell(room, { type: 'score', players: list(room), wins: room.wins });
+      check(room);
       break;
     }
     case 'avatar': p.avatar = clean(m.avatar, 16); tell(room, { type: 'avatar', id: p.id, avatar: p.avatar }, p); break;
