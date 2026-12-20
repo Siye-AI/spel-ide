@@ -9,6 +9,7 @@ import { ARSENAL, GRENADES, LOADOUT } from './arsenal.js';
 import { Explosives } from './explosives.js';
 import { AVATAR_TINT, Part } from './parts.js';
 import { Net } from './net.js';
+import { fullscreen } from './menu.js';
 import { Pickups } from './pickups.js';
 
 const $ = (id) => document.getElementById(id);
@@ -329,6 +330,7 @@ export class Game {
     if (code === 'KeyQ') this.pickWeapon(this.weapon.last);
     if (code === 'KeyG') this.throwGrenade();
     if (code === 'KeyV') this.cycleView();
+    if (code === 'KeyF') fullscreen(!document.fullscreenElement);
     if (code === 'KeyM') this.toast(this.sound.toggle() ? 'Sound off' : 'Sound on', '', 1);
   }
 

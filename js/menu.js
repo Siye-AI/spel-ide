@@ -7,8 +7,13 @@ import { AVATARS } from './parts.js';
 
 const $ = (id) => document.getElementById(id);
 const KEY = 'gamlastan.settings', RELOCK = 1300;       // webbläsaren vägrar låsa musen igen direkt efter Esc
-const DEFAULTS = { ...LOADOUT, avatar: 'soldier', name: '', mode: 'team', difficulty: 'normal', quality: 'high', view: 'first', volume: 70, sensitivity: 100 };
-const OPTIONS = { difficulty: ['easy', 'normal', 'hard'], quality: ['low', 'medium', 'high'], view: ['first', 'shoulder', 'far'], mode: ['team', 'ffa'], avatar: AVATARS.map((a) => a.id), ...Object.fromEntries(Object.entries(CHOICES).map(([k, list]) => [k, list.map((d) => d.id)])) };
+const DEFAULTS = { ...LOADOUT, avatar: 'soldier', name: '', mode: 'team', difficulty: 'normal', quality: 'high', view: 'first', fullscreen: 'on', volume: 70, sensitivity: 100 };
+const OPTIONS = { difficulty: ['easy', 'normal', 'hard'], quality: ['low', 'medium', 'high'], view: ['first', 'shoulder', 'far'], fullscreen: ['on', 'off'], mode: ['team', 'ffa'], avatar: AVATARS.map((a) => a.id), ...Object.fromEntries(Object.entries(CHOICES).map(([k, list]) => [k, list.map((d) => d.id)])) };
+// Helskärm av eller på. Webbläsaren kan säga nej, då spelar man i fönstret som vanligt.
+export function fullscreen(on) {
+  const p = on ? document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }) : document.exitFullscreen?.();
+  p?.catch(() => {});
+}
 const stats = (d) => (d.smoke ? `${d.max} grenades, lasts ${d.smoke} s` : d.fuse ? `${d.max} grenades, ${d.radius} m blast` : `${d.pellets ? `${d.pellets}×` : ''}${d.damage} damage, ${d.mag} ${d.mag === 1 ? 'shot' : 'shots'}`);
 
 // Kameraåkningar bakom startmenyn: [från x, y, z, vridning, lutning], [till ...], vinklar i grader
@@ -106,7 +111,10 @@ export class Menu {
     const wait = this.unlockedAt + RELOCK - performance.now();
     if (wait > 0) { $('note').textContent = 'Starting …'; await new Promise((r) => setTimeout(r, wait)); }
     $('note').textContent = '';
-    try { await this.canvas.requestPointerLock(); } catch { $('note').textContent = 'The browser did not capture the mouse. Click again.'; }
+    // Musen fångas först och helskärmen begärs direkt efter, i samma klick, annars kan webbläsaren vägra.
+    const lock = this.canvas.requestPointerLock();
+    if (this.settings.fullscreen === 'on' && !document.fullscreenElement) fullscreen(true);
+    try { await lock; } catch { $('note').textContent = 'The browser did not capture the mouse. Click again.'; }
     this.waiting = false;
   }
 
