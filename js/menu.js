@@ -10,9 +10,10 @@ const KEY = 'gamlastan.settings', RELOCK = 1300;       // webbläsaren vägrar l
 const DEFAULTS = { ...LOADOUT, avatar: 'soldier', name: '', mode: 'team', difficulty: 'normal', quality: 'high', view: 'first', fullscreen: 'on', volume: 70, sensitivity: 100 };
 const OPTIONS = { difficulty: ['easy', 'normal', 'hard'], quality: ['low', 'medium', 'high'], view: ['first', 'shoulder', 'far'], fullscreen: ['on', 'off'], mode: ['team', 'ffa'], avatar: AVATARS.map((a) => a.id), ...Object.fromEntries(Object.entries(CHOICES).map(([k, list]) => [k, list.map((d) => d.id)])) };
 // Helskärm av eller på. Webbläsaren kan säga nej, då spelar man i fönstret som vanligt.
+// I helskärm tar spelet hand om Esc självt (Chrome och Edge), så att Esc bara pausar och helskärmen stannar kvar.
 export function fullscreen(on) {
-  const p = on ? document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }) : document.exitFullscreen?.();
-  p?.catch(() => {});
+  if (!on) { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); return; }
+  document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).then(() => navigator.keyboard?.lock?.(['Escape'])).catch(() => {});
 }
 const stats = (d) => (d.smoke ? `${d.max} grenades, lasts ${d.smoke} s` : d.fuse ? `${d.max} grenades, ${d.radius} m blast` : `${d.pellets ? `${d.pellets}×` : ''}${d.damage} damage, ${d.mag} ${d.mag === 1 ? 'shot' : 'shots'}`);
 
@@ -39,7 +40,7 @@ export class Menu {
     $('join').onclick = () => this.join();
     game.net.onLost = () => { $('onlineNote').textContent = 'The connection to the server was lost.'; if (this.state === 'playing') document.exitPointerLock(); game.online = false; game.started = false; this.set('start'); this.view('online'); };
     this.cards(pictures);
-    $('quit').onclick = () => { game.leave(); this.set('start'); };
+    $('quit').onclick = () => { game.leave(); this.set('start'); fullscreen(false); };      // först när man lämnar syns resten av webbläsaren
     $('toCities').onclick = () => this.view('cities');
     for (const [id, c] of Object.entries(SITES)) {
       const b = document.createElement('button'), n = document.createElement('b'), t = document.createElement('small');
@@ -51,7 +52,17 @@ export class Menu {
     $('toHelp').onclick = () => this.view('help');
     $('toSettings').onclick = () => this.view('settings');
     for (const b of document.querySelectorAll('.back')) b.onclick = () => this.view('main');
-    addEventListener('keydown', (e) => { if (e.code === 'Escape' && this.state !== 'playing') this.view('main'); });
+    addEventListener('keydown', (e) => {
+      if (e.code !== 'Escape') return;
+      if (this.state === 'playing') document.exitPointerLock();          // Esc pausar, helskärmen ligger kvar
+      else this.view('main');
+    });
+    // Helskärm vid första klicket i menyn. Inte på knappar som startar spelet: där behövs klicket för att fånga musen.
+    document.addEventListener('pointerdown', (e) => {
+      if (this.settings.fullscreen !== 'on' || document.fullscreenElement || this.state === 'playing') return;
+      if (e.target.closest?.('#start, #restart, #join') || (e.target.closest?.('#play') && this.state === 'paused')) return;
+      fullscreen(true);
+    }, true);
 
     const forms = [$('settings'), $('loadout'), $('online')], field = (k) => forms.map((f) => f.elements[k]).find(Boolean);
     for (const [k, v] of Object.entries(this.settings)) field(k).value = v;
@@ -111,10 +122,7 @@ export class Menu {
     const wait = this.unlockedAt + RELOCK - performance.now();
     if (wait > 0) { $('note').textContent = 'Starting …'; await new Promise((r) => setTimeout(r, wait)); }
     $('note').textContent = '';
-    // Musen fångas först och helskärmen begärs direkt efter, i samma klick, annars kan webbläsaren vägra.
-    const lock = this.canvas.requestPointerLock();
-    if (this.settings.fullscreen === 'on' && !document.fullscreenElement) fullscreen(true);
-    try { await lock; } catch { $('note').textContent = 'The browser did not capture the mouse. Click again.'; }
+    try { await this.canvas.requestPointerLock(); } catch { $('note').textContent = 'The browser did not capture the mouse. Click again.'; }
     this.waiting = false;
   }
 
