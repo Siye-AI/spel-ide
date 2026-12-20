@@ -4,8 +4,8 @@ import * as THREE from 'three';
 import { AVATAR_TINT } from './parts.js';
 import { nameTag } from './enemies.js';
 
-// Adressen till servern på nätet. Fylls i när servern är uppsatt, se README.
-const ONLINE = '';
+// Adressen till servern på nätet (Render.com, se README).
+const ONLINE = 'wss://city-shooter.onrender.com';
 const query = new URLSearchParams(location.search).get('server');
 export const SERVER = query ?? (location.hostname.endsWith('github.io') ? ONLINE : `ws://${location.hostname || '127.0.0.1'}:8738`);
 export const TEAM_COLOR = { red: '#ff5a4e', blue: '#4dabf7' };
